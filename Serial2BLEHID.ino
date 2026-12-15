@@ -4,17 +4,24 @@
 BleKeyboard bleKeyboard("ESP32-Digit-KBD", "Espressif", 100);
 unsigned long lastBeat = 0;
 bool ledState = false;
-
 void setup() {
   pinMode(48, OUTPUT); // Onboard LED on ESP32-S3 Super Mini
+
+  // 1. Pre-allocate USB CDC buffers in internal SRAM before NimBLE takes DRAM
+  Serial.setRxBufferSize(1024);
+  Serial.setTxBufferSize(1024);
   Serial.begin(115200);
-  delay(2000); // Gives you 2 seconds to open minicom after plugging in
-  Serial.println("=== STEP 1: SERIAL OK ===");
-  
-  bleKeyboard.setDelay(10);
+
+  // 2. Wait only until host asserts DTR (max 1500ms fallback if headless)
+  unsigned long t0 = millis();
+  while (!Serial && (millis() - t0 < 1500)) {
+    delay(10);
+  }
+
+  // 3. Initialize NimBLE after USB CDC is ready
   bleKeyboard.begin();
-  Serial.println("=== STEP 2: BLE STARTED ===");
 }
+
 
 void loop() {
   if (millis() - lastBeat > 1000) {
