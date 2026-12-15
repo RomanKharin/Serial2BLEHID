@@ -1,0 +1,6 @@
+.env
+.arduino-env/
+build/
+build-*/
+dist/
+Serial2BLEHID-esp32s3-flash.zip

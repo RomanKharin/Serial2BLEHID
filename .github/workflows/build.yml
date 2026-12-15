@@ -33,13 +33,68 @@ jobs:
 
       - name: Compile Binary
         run: |
+          FQBN="esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=dio,FlashSize=4M,PartitionScheme=min_spiffs,PSRAM=disabled"
+          BASE_EXTRA_FLAGS="$(arduino-cli compile --show-properties --fqbn "$FQBN" . | sed -n 's/^build.extra_flags=//p' | head -n 1)"
           arduino-cli compile \
-            --fqbn esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=dio,FlashSize=4M,PartitionScheme=min_spiffs,PSRAM=disabled \
-            --build-property "build.extra_flags=-DUSE_NIMBLE" \
+            --fqbn "$FQBN" \
+            --build-property "build.extra_flags=${BASE_EXTRA_FLAGS} -DUSE_NIMBLE" \
             --export-binaries .
+          mkdir -p dist
+          cp build/esp32.esp32.esp32s3/Serial2BLEHID.ino.bin dist/
+          cp build/esp32.esp32.esp32s3/Serial2BLEHID.ino.bootloader.bin dist/
+          cp build/esp32.esp32.esp32s3/Serial2BLEHID.ino.partitions.bin dist/
+          cp ~/.arduino15/packages/esp32/hardware/esp32/2.0.17/tools/partitions/boot_app0.bin dist/
+          cp ~/.arduino15/packages/esp32/hardware/esp32/2.0.17/tools/partitions/min_spiffs.csv dist/partitions-min_spiffs.csv
+          cat > dist/FLASHING.txt << 'TXT'
+          Serial2BLEHID - ESP32-S3 flashing guide
+          =======================================
+
+          Target (matches build): ESP32-S3, 4MB flash, DIO 80MHz, min_spiffs partition scheme, HW CDC USB.
+
+          Files:
+            0x0000   Serial2BLEHID.ino.bootloader.bin
+            0x8000   Serial2BLEHID.ino.partitions.bin
+            0xe000   boot_app0.bin
+            0x10000  Serial2BLEHID.ino.bin
+            partitions-min_spiffs.csv  (partition map used by this build)
+
+          Flash with esptool.py (recommended):
+            python3 -m pip install esptool
+            python3 -m esptool --chip esp32s3 --port /dev/ttyACM0 --baud 921600 \
+              --before default_reset --after hard_reset write_flash -z \
+              --flash_mode dio --flash_freq 80m --flash_size 4MB \
+              0x0 Serial2BLEHID.ino.bootloader.bin \
+              0x8000 Serial2BLEHID.ino.partitions.bin \
+              0xe000 boot_app0.bin \
+              0x10000 Serial2BLEHID.ino.bin
+
+          Web-based flashing (no local install):
+            https://espressif.github.io/esptool-js/
+            - Connect the ESP32-S3, choose the serial port, then add each file with its offset:
+              0x0     -> Serial2BLEHID.ino.bootloader.bin
+              0x8000  -> Serial2BLEHID.ino.partitions.bin
+              0xe000  -> boot_app0.bin
+              0x10000 -> Serial2BLEHID.ino.bin
+            - Flash size/mode should match: 4MB, DIO, 80MHz.
+
+          Web-based serial terminal (for sending codes / monitoring):
+            https://googlechromelabs.github.io/serial-terminal/
+            - Open the port at 115200 baud to see boot/Alive logs and type digits/codes to send.
+
+          Flash with arduino-cli (from source/build dir):
+            arduino-cli upload -p /dev/ttyACM0 --fqbn esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=dio,FlashSize=4M,PartitionScheme=min_spiffs,PSRAM=disabled .
+
+          Notes:
+            - Replace /dev/ttyACM0 with your serial port (Windows: COMx, macOS: /dev/cu.usbmodem*).
+            - If flashing fails, hold BOOT while plugging in / resetting, then retry.
+            - Serial monitor: 115200 baud.
+          TXT
+          cd dist && zip -r ../Serial2BLEHID-esp32s3-flash.zip .
 
       - name: Upload Firmware Artifact
         uses: actions/upload-artifact@v5
         with:
-          name: esp32s3-digit-kbd-bin
-          path: build/esp32.esp32.esp32s3/*.bin
+          name: Serial2BLEHID-esp32s3-flash
+          path: |
+            dist/*
+            Serial2BLEHID-esp32s3-flash.zip
