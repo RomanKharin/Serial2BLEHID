@@ -1,3 +1,4 @@
+#define USE_NIMBLE
 #include <BleKeyboard.h>
 
 BleKeyboard bleKeyboard("ESP32-Digit-KBD", "Espressif", 100);
