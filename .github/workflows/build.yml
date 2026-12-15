@@ -1,24 +1,31 @@
 name: Build ESP32-S3 Binary
 on: [push]
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Setup Arduino CLI
         uses: arduino/setup-arduino-cli@v2
+
       - name: Install ESP32 Core & BLE Library
         run: |
-          arduino-cli core update-index --additional-urls https://github.io
-          arduino-cli core install esp32:esp32@2.0.17 --additional-urls https://github.io
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@2.0.17
           mkdir -p ~/Arduino/libraries
-          curl -L https://github.com -o lib.zip
+          curl -L https://github.com/T-vK/ESP32-BLE-Keyboard/releases/download/0.3.2-beta/ESP32-BLE-Keyboard.zip -o lib.zip
           unzip lib.zip -d ~/Arduino/libraries/
+
       - name: Compile Binary
         run: |
           arduino-cli compile \
             --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=min_spiffs,PSRAM=disabled \
             --export-binaries .
+
       - name: Upload Firmware Artifact
         uses: actions/upload-artifact@v4
         with:
