@@ -34,7 +34,7 @@ jobs:
       - name: Compile Binary
         run: |
           arduino-cli compile \
-            --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=min_spiffs,PSRAM=disabled \
+            --fqbn esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=min_spiffs,PSRAM=disabled \
             --build-property "build.extra_flags=-DUSE_NIMBLE" \
             --export-binaries .
 
