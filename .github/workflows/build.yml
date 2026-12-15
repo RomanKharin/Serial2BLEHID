@@ -10,7 +10,17 @@ jobs:
       - name: Setup Arduino CLI
         uses: arduino/setup-arduino-cli@v2
 
+      - name: Cache Arduino Core & Libraries
+        id: arduino-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: esp32-2.0.17-ble-kbd-${{ hashFiles('arduino-cli.yaml') }}
+
       - name: Install ESP32 Core & BLE Library
+        if: steps.arduino-cache.outputs.cache-hit != 'true'
         run: |
           arduino-cli config init
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
@@ -25,6 +35,7 @@ jobs:
         run: |
           arduino-cli compile \
             --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=min_spiffs,PSRAM=disabled \
+            --build-property "build.extra_flags=-DUSE_NIMBLE" \
             --export-binaries .
 
       - name: Upload Firmware Artifact
