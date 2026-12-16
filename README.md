@@ -8,10 +8,21 @@ Intended for debug/testing: type digits (or send them from a terminal) over seri
 
 - USB CDC serial input (`115200`)
 - BLE HID keyboard output (NimBLE, device name: `ESP32-Digit-KBD`)
-- Supported input:
-  - `0`-`9` -> sent as key presses
+- Supported input (US layout mapping):
+  - `0`-`9`, `a`-`z`, space, `` ` ``, `-`, `=`, `/`, `,`, `;`, `'`, `.`, `[`, `]`, `\\` -> sent as-is
+  - `A`-`Z` -> sent as `Shift + letter`
+  - `~ ! @ # $ % ^ & * ( ) _ + < > ? { } | " :` -> sent as `Shift + key`
   - Enter (`\n` / `\r`) -> `KEY_RETURN`
-  - Backspace (`\b` / `0x7F`) -> `KEY_BACKSPACE`
+  - Tab (`0x09`, `\t`) -> `KEY_TAB`
+  - Backspace/DEL (`\b` / `0x08` / `0x7F`) -> `KEY_BACKSPACE`
+- Backslash escape sequences (state machine):
+  - `\\` -> send literal backslash key
+  - `\ ` (backslash + space) -> start space-separated token mode; each token is processed immediately on the next space/tab, and any pending token is flushed on EOL
+  - `\xNN` -> read 2 hex chars and send the resulting byte/char
+  - `\<other>` -> fallback: send `<other>` as usual
+  - Named commands in `\ ` token mode: `ENTER/RETURN`, `TAB`, `ESC/ESCAPE`, `SPACE`, `BKSP/BACKSPACE/BS`, `DEL/DELETE`, `0xNN`/`xNN`
+  - Wait/sleep: `\ sleep 100` or `\ wait 100` (milliseconds; next token after `sleep`/`wait` is the delay). Compact form: `\ sleep:100` / `\ wait=100`. Max delay: 60000 ms.
+  - Repeat any token with `*N`: `\ bksp*5 A B C` sends Backspace 5 times, then `A`, `B`, `C` (max repeat: 100).
 - Serial debug output (`Alive | BLE: WAITING/CONNECTED`, RX echo)
 
 ## Target / build config
