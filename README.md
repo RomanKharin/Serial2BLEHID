@@ -21,9 +21,112 @@ Intended for debug/testing: type digits (or send them from a terminal) over seri
   - `\xNN` -> read 2 hex chars and send the resulting byte/char
   - `\<other>` -> fallback: send `<other>` as usual
   - Named commands in `\ ` token mode: `ENTER/RETURN`, `TAB`, `ESC/ESCAPE`, `SPACE`, `BKSP/BACKSPACE/BS`, `DEL/DELETE`, `0xNN`/`xNN`
+  - Function keys: `F1` through `F24` (e.g. `\ F1 F12 F24`)
   - Wait/sleep: `\ sleep 100` or `\ wait 100` (milliseconds; next token after `sleep`/`wait` is the delay). Compact form: `\ sleep:100` / `\ wait=100`. Max delay: 60000 ms.
   - Repeat any token with `*N`: `\ bksp*5 A B C` sends Backspace 5 times, then `A`, `B`, `C` (max repeat: 100).
+- Persistent settings in NVS: keyboard layout name, BLE device name, and 10 prerecorded sequence slots (120 chars each)
+- BLE MAC options: public (default), fresh random static address per boot, or RPA mode
 - Serial debug output (`Alive | BLE: WAITING/CONNECTED`, RX echo)
+
+## Quick start: name, MAC, quick sends
+
+Open a serial terminal at **115200** (e.g. `minicom -o -D /dev/ttyACM0 -b 115200`). Type these lines **into the terminal** and press Enter after each.
+
+### Set BLE name
+
+```text
+\#name MyDebugKBD
+\#reboot
+```
+
+Name is max 15 chars and applies after reboot.
+
+### Set random MAC
+
+```text
+\#mac random
+\#reboot
+```
+
+`mac` is an alias for `randmac`. Options:
+
+```text
+\#mac off           # factory/public address (default)
+\#mac random        # fresh random static address every boot
+\#mac rpa           # experimental rotating private address
+```
+
+Check what is stored/advertised:
+
+```text
+\#show
+```
+
+### Store and fire a quick send (macro)
+
+Store a sequence in slot 1:
+
+```text
+\#seq 1 Hello\ ENTER\ F5\ sleep:100\ bksp*2
+```
+
+Connect a BLE host, then fire it:
+
+```text
+\#play 1
+```
+
+Other slots:
+
+```text
+\#seq 2 A\ TAB\ B\ ENTER
+\#play 2
+\#erase 2
+\#show
+```
+
+### Send keys right now without storing
+
+Use a **backslash + space** (not backslash + hash) for one-off tokens:
+
+```text
+\ Hello\ ENTER\ F1
+\ bksp*5 A B C
+\ sleep 100 ENTER
+```
+
+`\#...` is for **settings/commands**. `\ ...` is for **keys/tokens sent to BLE**.
+
+## Direct terminal keys (out of the box)
+
+You do **not** need `\ ...` tokens if your serial terminal sends standard ANSI/VT100 key sequences. The firmware now parses `0x1B` sequences directly:
+
+| Bytes from terminal | Key sent over BLE |
+|---|---|
+| `1B 4F 50` | F1 |
+| `1B 5B 31 31 7E` | F1 (xterm style) |
+| `1B 5B 5B 41` | F1 (Linux console style) |
+| `1B 4F 51` / `1B 4F 52` / `1B 4F 53` | F2 / F3 / F4 |
+| `1B 5B 41` / `1B 5B 42` / `1B 5B 43` / `1B 5B 44` | Up / Down / Right / Left |
+| `1B 5B 48`, `1B 5B 46` | Home / End |
+| `1B 5B 32 7E`, `1B 5B 33 7E` | Insert / Delete |
+| `1B 5B 35 7E`, `1B 5B 36 7E` | PageUp / PageDown |
+| `1B 5B 5A` | Shift+Tab |
+| `1B 5B 31 31 7E` .. `1B 5B 32 34 7E` | F1..F12 |
+| `1B 5B 32 35 7E` .. `1B 5B 33 36 7E` | F13..F24 |
+
+Standalone **Esc** is preserved with a configurable timeout (default **40 ms**): if no more bytes arrive after `0x1B`, the firmware sends HID Esc. Pressing Esc twice also works (first Esc is delivered immediately, second after the timeout). This avoids needing to press Esc twice just to get one Esc event.
+
+Change the timeout (stored in NVS, applies immediately):
+
+```text
+\#esctimeout 250      # 2..1024 ms; alias: \#escms 250
+\#show                # shows current ESC timeout
+```
+
+About `0x7F`: it is still mapped to **Backspace**, which is the Linux console standard. **Delete** arrives as `1B 5B 33 7E` and is now mapped to HID Delete. `\ ESC`, `\ DEL`, and `\ BKSP` tokens still work as before.
+
+The old `\ ...` token syntax remains available and takes priority only when you explicitly type backslash+space.
 
 ## Target / build config
 
@@ -93,11 +196,64 @@ After reset you should see boot logs and periodic status lines like:
 
 ```text
 === Serial2BLEHID boot ===
+[CFG] loaded layout='us' name='ESP32-Digit-KBD' randmac='off'
 ...
+Config: send \#help then Enter for settings/sequences.
 Alive | BLE: WAITING
 ```
 
 When paired/connected over BLE, received digits/Enter/Backspace are forwarded as keyboard input.
+
+## Persistent settings and sequences
+
+Settings live in ESP32 NVS and survive reboot/power loss. Enter a config line by typing backslash, hash, the command, then Enter:
+
+```text
+\#help
+```
+
+(`\#` is a literal backslash followed by `#`. It is not sent to BLE.)
+
+Commands:
+
+| Command | Meaning |
+|---|---|
+| `show` | Print stored settings, BLE addresses, and all 10 sequence slots |
+| `layout <name>` | Store a layout name (default `us`; see note below) |
+| `name <text>` | Store BLE device name, max 15 chars (applies after reboot) |
+| `mac <off\|random\|rpa>` / `randmac ...` | Store MAC mode (applies after reboot) |
+| `esctimeout <2-1024>` / `escms ...` | Store standalone-Esc timeout in ms (applies immediately, default `40`) |
+| `seq <1-10> <text>` | Store a sequence in a slot, max 120 chars; empty text erases it |
+| `play <1-10>` | Play a stored sequence (requires BLE connection) |
+| `erase <1-10>` | Erase one slot |
+| `clear` | Restore all defaults |
+| `reboot` | Reboot to apply name/MAC changes |
+
+Example:
+
+```text
+\#name DebugKBD
+\#randmac random
+\#seq 1 A\ ENTER\ F1\ sleep:50\ bksp*2
+\#show
+\#reboot
+```
+
+Then later:
+
+```text
+\#play 1
+```
+
+Sequence text uses the same serial escape language described above, so `\ ENTER`, `\ F24`, `\x41`, `\ sleep 100`, and `token*N` all work inside a stored sequence. Config commands work even when BLE is not connected; `play` requires a connection.
+
+Notes:
+
+- Only the `us` key mapping is currently implemented. `layout` stores the name as a setting for future layout support, but a non-`us` value does not change scancodes yet.
+- `randmac off` uses the factory public BLE address (default).
+- `randmac random` generates a fresh random static BLE address on every boot. This was verified with a BLE scanner: the advertised address changes across reboots. Paired hosts will see a "new" device each boot.
+- `randmac rpa` selects NimBLE resolvable-private-address mode. It is experimental on this ESP32-S3/NimBLE build; use `off` if scanning or connecting behaves oddly.
+- `show` prints both the identity address and (when present) the random address; `BLEDevice::getAddress()` itself prefers the public identity address, so the random address is printed separately.
 
 ## Build locally
 
