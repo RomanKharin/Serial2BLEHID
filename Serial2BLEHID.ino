@@ -542,14 +542,48 @@ static void sendShifted(uint8_t key) {
   bleKeyboard.press(KEY_LEFT_SHIFT);
   bleKeyboard.press(key);
   delay(5);
+  bleKeyboard.release(key);
+  bleKeyboard.release(KEY_LEFT_SHIFT);
+}
+
+static bool modIsHeld(uint8_t key) {
+  return key >= KEY_LEFT_CTRL && key <= KEY_RIGHT_GUI;
+}
+
+static void modPress(uint8_t key) {
+  if (!modIsHeld(key)) return;
+  bleKeyboard.press(key);
+  Serial.print("[MOD +"); Serial.print(key, HEX); Serial.print("] ");
+}
+
+static void modRelease(uint8_t key) {
+  if (!modIsHeld(key)) return;
+  bleKeyboard.release(key);
+  Serial.print("[MOD -"); Serial.print(key, HEX); Serial.print("] ");
+}
+
+static void modReleaseAll() {
   bleKeyboard.releaseAll();
+  Serial.print("[MOD ALL UP] ");
+}
+
+static void tapKey(uint8_t key) {
+  bleKeyboard.press(key);
+  delay(5);
+  bleKeyboard.release(key);
+}
+
+static void tapRawUsage(uint8_t usage) {
+  if (usage == 0) return;
+  bleKeyboard.rawPress(usage);
+  delay(5);
+  bleKeyboard.rawRelease(usage);
 }
 
 static void sendKey(uint8_t key) {
-  bleKeyboard.press(key);
-  delay(5);
-  bleKeyboard.releaseAll();
+  tapKey(key);
 }
+
 
 static void sendRawKeyTap(uint8_t usage) {
   if (usage == 0) {
@@ -587,9 +621,12 @@ static void sendRemoteMap(const RemoteMap &m) {
 static void sendMappedKey(uint8_t hid, uint8_t mods) {
   if (mods & MOD_SHIFT) bleKeyboard.press(KEY_LEFT_SHIFT);
   if (mods & MOD_ALTGR) bleKeyboard.press(KEY_RIGHT_ALT);
-  bleKeyboard.press((uint8_t)(hid + 136));
+  uint8_t key = (uint8_t)(hid + 136);
+  bleKeyboard.press(key);
   delay(5);
-  bleKeyboard.releaseAll();
+  bleKeyboard.release(key);
+  if (mods & MOD_ALTGR) bleKeyboard.release(KEY_RIGHT_ALT);
+  if (mods & MOD_SHIFT) bleKeyboard.release(KEY_LEFT_SHIFT);
   Serial.print("[HID ");
   Serial.print(hid, HEX);
   if (mods) {
@@ -802,6 +839,38 @@ static void processEscapedTokenOnce(const String &token) {
     return;
   }
 
+  // Modifier hold/release: CTRLDOWN/CTRLUP, SHIFT_DOWN, ALTUP, GUI_DOWN, SUPERUP, etc.
+  {
+    String modBase = t;
+    bool isDown = false;
+    bool isUp = false;
+    if (modBase.endsWith("_DOWN")) { modBase = modBase.substring(0, modBase.length() - 5); isDown = true; }
+    else if (modBase.endsWith("DOWN")) { modBase = modBase.substring(0, modBase.length() - 4); isDown = true; }
+    else if (modBase.endsWith("_UP")) { modBase = modBase.substring(0, modBase.length() - 3); isUp = true; }
+    else if (modBase.endsWith("UP")) { modBase = modBase.substring(0, modBase.length() - 2); isUp = true; }
+    if (isDown || isUp) {
+      uint8_t modKey = 0;
+      if (modBase == "CTRL" || modBase == "LCTRL" || modBase == "LEFTCTRL" || modBase == "LEFT_CTRL") modKey = KEY_LEFT_CTRL;
+      else if (modBase == "SHIFT" || modBase == "LSHIFT" || modBase == "LEFTSHIFT" || modBase == "LEFT_SHIFT") modKey = KEY_LEFT_SHIFT;
+      else if (modBase == "ALT" || modBase == "LALT" || modBase == "LEFTALT" || modBase == "LEFT_ALT") modKey = KEY_LEFT_ALT;
+      else if (modBase == "GUI" || modBase == "LGUI" || modBase == "WIN" || modBase == "LWIN" || modBase == "SUPER" || modBase == "LSUPER" || modBase == "META" || modBase == "LMETA") modKey = KEY_LEFT_GUI;
+      else if (modBase == "RCTRL" || modBase == "RIGHTCTRL" || modBase == "RIGHT_CTRL") modKey = KEY_RIGHT_CTRL;
+      else if (modBase == "RSHIFT" || modBase == "RIGHTSHIFT" || modBase == "RIGHT_SHIFT") modKey = KEY_RIGHT_SHIFT;
+      else if (modBase == "RALT" || modBase == "RIGHTALT" || modBase == "RIGHT_ALT" || modBase == "ALTGR") modKey = KEY_RIGHT_ALT;
+      else if (modBase == "RGUI" || modBase == "RWIN" || modBase == "RSUPER" || modBase == "RMETA" || modBase == "RIGHTGUI" || modBase == "RIGHT_GUI") modKey = KEY_RIGHT_GUI;
+      if (modKey != 0) {
+        if (isDown) modPress(modKey);
+        else modRelease(modKey);
+        return;
+      }
+      // not a modifier name; fall through (e.g. PGUP ends with UP but we handle it below)
+    }
+  }
+  if (t == "ALLUP" || t == "ALL_UP" || t == "RELEASEALL" || t == "RELEASE_ALL" || t == "MODSUP" || t == "MODS_UP") {
+    modReleaseAll();
+    return;
+  }
+
   // sleep/wait N: "sleep" or "wait" sets pendingSleep; the next token is ms.
   // Also support compact forms like sleep:100 / wait=100.
   if (t == "SLEEP" || t == "WAIT") {
@@ -830,6 +899,84 @@ static void processEscapedTokenOnce(const String &token) {
   if (t == "SPACE") { sendKey(' '); return; }
   if (t == "BKSP" || t == "BACKSPACE" || t == "BS") { sendKey(KEY_BACKSPACE); return; }
   if (t == "DEL" || t == "DELETE") { sendKey(KEY_DELETE); return; }
+  if (t == "INS" || t == "INSERT") { sendKey(KEY_INSERT); return; }
+  if (t == "HOME") { sendKey(KEY_HOME); return; }
+  if (t == "END") { sendKey(KEY_END); return; }
+  if (t == "PGUP" || t == "PAGEUP" || t == "PAGE_UP") { sendKey(KEY_PAGE_UP); return; }
+  if (t == "PGDN" || t == "PGDOWN" || t == "PAGEDOWN" || t == "PAGE_DOWN") { sendKey(KEY_PAGE_DOWN); return; }
+  if (t == "UP") { sendKey(KEY_UP_ARROW); return; }
+  if (t == "DOWN") { sendKey(KEY_DOWN_ARROW); return; }
+  if (t == "LEFT") { sendKey(KEY_LEFT_ARROW); return; }
+  if (t == "RIGHT") { sendKey(KEY_RIGHT_ARROW); return; }
+  if (t == "CAPS" || t == "CAPSLOCK" || t == "CAPS_LOCK") { sendKey(KEY_CAPS_LOCK); return; }
+  if (t == "PSCR" || t == "PRTSC" || t == "PRINTSCREEN" || t == "PRINT_SCREEN") { sendKey(KEY_PRTSC); return; }
+
+  // Keypad / gray keys (friendly names)
+  if (t == "KP0" || t == "GR0" || t == "NUM0" || t == "KP_0") { sendKey(KEY_NUM_0); return; }
+  if (t == "KP1" || t == "GR1" || t == "NUM1" || t == "KP_1") { sendKey(KEY_NUM_1); return; }
+  if (t == "KP2" || t == "GR2" || t == "NUM2" || t == "KP_2") { sendKey(KEY_NUM_2); return; }
+  if (t == "KP3" || t == "GR3" || t == "NUM3" || t == "KP_3") { sendKey(KEY_NUM_3); return; }
+  if (t == "KP4" || t == "GR4" || t == "NUM4" || t == "KP_4") { sendKey(KEY_NUM_4); return; }
+  if (t == "KP5" || t == "GR5" || t == "NUM5" || t == "KP_5") { sendKey(KEY_NUM_5); return; }
+  if (t == "KP6" || t == "GR6" || t == "NUM6" || t == "KP_6") { sendKey(KEY_NUM_6); return; }
+  if (t == "KP7" || t == "GR7" || t == "NUM7" || t == "KP_7") { sendKey(KEY_NUM_7); return; }
+  if (t == "KP8" || t == "GR8" || t == "NUM8" || t == "KP_8") { sendKey(KEY_NUM_8); return; }
+  if (t == "KP9" || t == "GR9" || t == "NUM9" || t == "KP_9") { sendKey(KEY_NUM_9); return; }
+  if (t == "KPENTER" || t == "KP_ENTER" || t == "GRENT" || t == "GREENTER" || t == "NUMENTER") { sendKey(KEY_NUM_ENTER); return; }
+  if (t == "KPPLUS" || t == "KP_PLUS" || t == "GRPLUS" || t == "KPADD" || t == "NUMPLUS") { sendKey(KEY_NUM_PLUS); return; }
+  if (t == "KPMINUS" || t == "KP_MINUS" || t == "GRMINUS" || t == "KPSUB" || t == "NUMMINUS") { sendKey(KEY_NUM_MINUS); return; }
+  if (t == "KPSTAR" || t == "KP_ASTERISK" || t == "KPASTERISK" || t == "KPMUL" || t == "KPMULT" || t == "GRSTAR" || t == "NUMSTAR") { sendKey(KEY_NUM_ASTERISK); return; }
+  if (t == "KPSLASH" || t == "KP_SLASH" || t == "KPDIV" || t == "KPDIVIDE" || t == "GRSLASH" || t == "NUMSLASH") { sendKey(KEY_NUM_SLASH); return; }
+  if (t == "KPDOT" || t == "KP_DOT" || t == "KPPERIOD" || t == "KP_PERIOD" || t == "KPDECIMAL" || t == "KP_DECIMAL" || t == "GRDOT" || t == "NUMDOT") { sendKey(KEY_NUM_PERIOD); return; }
+  if (t == "NUMLOCK" || t == "NUM_LOCK") { tapRawUsage(0x53); return; }
+  if (t == "KPEQUAL" || t == "KP_EQUAL") { tapRawUsage(0x67); return; }
+  if (t == "KPCOMMA" || t == "KP_COMMA") { tapRawUsage(0x85); return; }
+
+  // Consumer / multimedia / AC / brightness / power tokens
+  {
+    uint16_t cu = 0;
+    if (t == "POWER") cu = 0x0030;
+    else if (t == "STANDBY" || t == "SLEEP_MODE") cu = 0x0032; // "SLEEP" is reserved for wait/delay
+    else if (t == "MENU") cu = 0x0040;
+    else if (t == "PLAY") cu = 0x00B0;
+    else if (t == "PAUSE_MEDIA" || t == "MEDIA_PAUSE") cu = 0x00B1;
+    else if (t == "RECORD") cu = 0x00B2;
+    else if (t == "FASTFORWARD" || t == "FF" || t == "FAST_FORWARD") cu = 0x00B3;
+    else if (t == "REWIND" || t == "RW" || t == "REVERSE") cu = 0x00B4;
+    else if (t == "NEXT" || t == "NEXTTRACK" || t == "NEXT_TRACK" || t == "SCAN_NEXT" || t == "SCANNEXT") cu = 0x00B5;
+    else if (t == "PREV" || t == "PREVIOUS" || t == "PREVTRACK" || t == "PREV_TRACK" || t == "PREVIOUSTRACK" || t == "PREVIOUS_TRACK" || t == "SCAN_PREV" || t == "SCANPREV") cu = 0x00B6;
+    else if (t == "STOP" || t == "MEDIA_STOP") cu = 0x00B7;
+    else if (t == "EJECT") cu = 0x00B8;
+    else if (t == "SHUFFLE" || t == "RANDOM" || t == "RANDOMPLAY" || t == "RANDOM_PLAY") cu = 0x00B9;
+    else if (t == "REPEAT") cu = 0x00BC;
+    else if (t == "STOP_EJECT" || t == "STOPEJECT") cu = 0x00CC;
+    else if (t == "PLAYPAUSE" || t == "PLAY_PAUSE" || t == "PAUSE" || t == "PLAY_PAUSE_TOGGLE") cu = 0x00CD;
+    else if (t == "MUTE") cu = 0x00E2;
+    else if (t == "BASSBOOST" || t == "BASS_BOOST") cu = 0x00E5;
+    else if (t == "LOUDNESS") cu = 0x00E7;
+    else if (t == "VOLUP" || t == "VOLUMEUP" || t == "VOLUME_UP" || t == "VOL_UP") cu = 0x00E9;
+    else if (t == "VOLDOWN" || t == "VOLUMEDOWN" || t == "VOLUME_DOWN" || t == "VOL_DOWN") cu = 0x00EA;
+    else if (t == "BASSUP" || t == "BASS_UP") cu = 0x0152;
+    else if (t == "BASSDOWN" || t == "BASS_DOWN") cu = 0x0153;
+    else if (t == "TREBLEUP" || t == "TREBLE_UP") cu = 0x0154;
+    else if (t == "TREBLEDOWN" || t == "TREBLE_DOWN") cu = 0x0155;
+    else if (t == "MEDIASELECT" || t == "MEDIA_SELECT" || t == "CONSUMER_CONTROL_CONFIG" || t == "MEDIA_CONFIG") cu = 0x0183;
+    else if (t == "MAIL" || t == "EMAIL" || t == "EMAIL_READER") cu = 0x018A;
+    else if (t == "CALC" || t == "CALCULATOR") cu = 0x0192;
+    else if (t == "MYCOMPUTER" || t == "EXPLORER" || t == "FILEMANAGER" || t == "LOCAL_BROWSER") cu = 0x0194;
+    else if (t == "BROWSER" || t == "WWW" || t == "WWW_HOME") cu = 0x0223; // AC Home
+    else if (t == "AC_SEARCH" || t == "SEARCH") cu = 0x0221;
+    else if (t == "AC_HOME") cu = 0x0223;
+    else if (t == "AC_BACK" || t == "BROWSER_BACK") cu = 0x0224;
+    else if (t == "AC_FORWARD" || t == "BROWSER_FORWARD") cu = 0x0225;
+    else if (t == "AC_STOP" || t == "BROWSER_STOP") cu = 0x0226;
+    else if (t == "AC_REFRESH" || t == "REFRESH" || t == "BROWSER_REFRESH") cu = 0x0227;
+    else if (t == "AC_BOOKMARKS" || t == "BOOKMARKS" || t == "FAVORITES") cu = 0x022A;
+    else if (t == "BRIGHTNESSUP" || t == "BRIGHTNESS_UP" || t == "BRIGHT_UP" || t == "BRIUP") cu = 0x006F;
+    else if (t == "BRIGHTNESSDOWN" || t == "BRIGHTNESS_DOWN" || t == "BRIGHT_DOWN" || t == "BRIDOWN") cu = 0x0070;
+
+    if (cu != 0) { sendConsumerTap(cu); return; }
+  }
 
   // Function keys F1..F24 (use token mode: \ F1 ... \ F24)
   if (t.length() > 1 && t.charAt(0) == 'F') {
