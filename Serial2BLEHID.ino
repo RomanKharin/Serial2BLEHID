@@ -3,6 +3,8 @@
 #include <BleKeyboard.h>
 #include <Preferences.h>
 #include "nimble/nimble/host/include/host/ble_hs.h"
+#include <string.h>
+#include "remote_map.h"
 
 BleKeyboard bleKeyboard("ESP32-Digit-KBD", "Espressif", 100);
 
@@ -17,9 +19,222 @@ static const unsigned long ANSI_TIMEOUT_MIN_MS = 2UL;
 static const unsigned long ANSI_TIMEOUT_MAX_MS = 1024UL;
 static unsigned long ansiTimeoutMs = ANSI_TIMEOUT_DEFAULT_MS;
 static const size_t ANSI_MAX_LEN = 8;
+
+// Modifier bits used by the layout tables.
+static const uint8_t MOD_SHIFT = 0x01;
+static const uint8_t MOD_ALTGR = 0x02;
+
+enum LayoutId {
+  LAYOUT_US = 0,
+  LAYOUT_UK,
+  LAYOUT_DE,
+  LAYOUT_FR,
+  LAYOUT_RAW
+};
+static LayoutId currentLayout = LAYOUT_US;
+
+// --- Keyboard layout support ---
+// Table entry: (modifier bits << 8) | HID usage. 0 means "not available".
+static uint16_t layoutTables[5][128];
+
+#define KME(h, m) ((uint16_t)(((uint16_t)(m) << 8) | (uint16_t)(h)))
+#define KMS(h) KME(h, MOD_SHIFT)
+#define KMA(h) KME(h, MOD_ALTGR)
+
+struct ExtKeyEntry {
+  uint32_t cp;
+  uint8_t hid;
+  uint8_t mods;
+};
+
+static void setMap(uint16_t *t, int ch, uint8_t hid, uint8_t mods) {
+  if (ch >= 0 && ch < 128) t[ch] = KME(hid, mods);
+}
+
+static void fillLettersDigits(uint16_t *t) {
+  for (int i = 0; i < 26; i++) {
+    setMap(t, 'a' + i, (uint8_t)(0x04 + i), 0);
+    setMap(t, 'A' + i, (uint8_t)(0x04 + i), MOD_SHIFT);
+  }
+  for (int i = 0; i < 10; i++) {
+    setMap(t, '0' + i, (uint8_t)(i == 0 ? 0x27 : (0x1E + i - 1)), 0);
+  }
+}
+
+static void fillLayoutUs(uint16_t *t) {
+  fillLettersDigits(t);
+  setMap(t, ' ', 0x2C, 0); setMap(t, '`', 0x35, 0); setMap(t, '-', 0x2D, 0);
+  setMap(t, '=', 0x2E, 0); setMap(t, '/', 0x38, 0); setMap(t, ',', 0x36, 0);
+  setMap(t, ';', 0x33, 0); setMap(t, '\'', 0x34, 0); setMap(t, '.', 0x37, 0);
+  setMap(t, '[', 0x2F, 0); setMap(t, ']', 0x30, 0); setMap(t, '\\', 0x31, 0);
+  setMap(t, '~', 0x35, MOD_SHIFT); setMap(t, '!', 0x1E, MOD_SHIFT);
+  setMap(t, '@', 0x1F, MOD_SHIFT); setMap(t, '#', 0x20, MOD_SHIFT);
+  setMap(t, '$', 0x21, MOD_SHIFT); setMap(t, '%', 0x22, MOD_SHIFT);
+  setMap(t, '^', 0x23, MOD_SHIFT); setMap(t, '&', 0x24, MOD_SHIFT);
+  setMap(t, '*', 0x25, MOD_SHIFT); setMap(t, '(', 0x26, MOD_SHIFT);
+  setMap(t, ')', 0x27, MOD_SHIFT); setMap(t, '_', 0x2D, MOD_SHIFT);
+  setMap(t, '+', 0x2E, MOD_SHIFT); setMap(t, '<', 0x36, MOD_SHIFT);
+  setMap(t, '>', 0x37, MOD_SHIFT); setMap(t, '?', 0x38, MOD_SHIFT);
+  setMap(t, '{', 0x2F, MOD_SHIFT); setMap(t, '}', 0x30, MOD_SHIFT);
+  setMap(t, '|', 0x31, MOD_SHIFT); setMap(t, '"', 0x34, MOD_SHIFT);
+  setMap(t, ':', 0x33, MOD_SHIFT);
+}
+
+static void fillLayoutUk(uint16_t *t) {
+  fillLettersDigits(t);
+  // ISO UK: #/~ is 0x32, backslash/pipe is 0x64, pound is Shift+3.
+  setMap(t, ' ', 0x2C, 0); setMap(t, '`', 0x35, 0); setMap(t, '-', 0x2D, 0);
+  setMap(t, '=', 0x2E, 0); setMap(t, '/', 0x38, 0); setMap(t, ',', 0x36, 0);
+  setMap(t, ';', 0x33, 0); setMap(t, '\'', 0x34, 0); setMap(t, '.', 0x37, 0);
+  setMap(t, '[', 0x2F, 0); setMap(t, ']', 0x30, 0); setMap(t, '\\', 0x64, 0);
+  setMap(t, '#', 0x32, 0);
+  setMap(t, '~', 0x32, MOD_SHIFT); setMap(t, '!', 0x1E, MOD_SHIFT);
+  setMap(t, '"', 0x1F, MOD_SHIFT); setMap(t, '@', 0x34, MOD_SHIFT);
+  setMap(t, '$', 0x21, MOD_SHIFT); setMap(t, '%', 0x22, MOD_SHIFT);
+  setMap(t, '^', 0x23, MOD_SHIFT); setMap(t, '&', 0x24, MOD_SHIFT);
+  setMap(t, '*', 0x25, MOD_SHIFT); setMap(t, '(', 0x26, MOD_SHIFT);
+  setMap(t, ')', 0x27, MOD_SHIFT); setMap(t, '_', 0x2D, MOD_SHIFT);
+  setMap(t, '+', 0x2E, MOD_SHIFT); setMap(t, '<', 0x36, MOD_SHIFT);
+  setMap(t, '>', 0x37, MOD_SHIFT); setMap(t, '?', 0x38, MOD_SHIFT);
+  setMap(t, '{', 0x2F, MOD_SHIFT); setMap(t, '}', 0x30, MOD_SHIFT);
+  setMap(t, '|', 0x64, MOD_SHIFT); setMap(t, ':', 0x33, MOD_SHIFT);
+}
+
+static void fillLayoutDe(uint16_t *t) {
+  fillLettersDigits(t);
+  // QWERTZ: y and z swap physical positions.
+  setMap(t, 'y', 0x1D, 0); setMap(t, 'Y', 0x1D, MOD_SHIFT);
+  setMap(t, 'z', 0x1C, 0); setMap(t, 'Z', 0x1C, MOD_SHIFT);
+  setMap(t, ' ', 0x2C, 0); setMap(t, '^', 0x35, 0); setMap(t, '?', 0x2D, MOD_SHIFT);
+  setMap(t, '`', 0x2E, MOD_SHIFT); setMap(t, '-', 0x38, 0); setMap(t, '_', 0x38, MOD_SHIFT);
+  setMap(t, '=', 0x27, MOD_SHIFT); setMap(t, '+', 0x30, 0); setMap(t, '*', 0x30, MOD_SHIFT);
+  setMap(t, '#', 0x32, 0); setMap(t, '\'', 0x32, MOD_SHIFT);
+  setMap(t, '<', 0x64, 0); setMap(t, '>', 0x64, MOD_SHIFT); setMap(t, '|', 0x64, MOD_ALTGR);
+  setMap(t, ',', 0x36, 0); setMap(t, ';', 0x36, MOD_SHIFT);
+  setMap(t, '.', 0x37, 0); setMap(t, ':', 0x37, MOD_SHIFT);
+  setMap(t, '/', 0x24, MOD_SHIFT); setMap(t, '!', 0x1E, MOD_SHIFT);
+  setMap(t, '"', 0x1F, MOD_SHIFT); setMap(t, '$', 0x21, MOD_SHIFT);
+  setMap(t, '%', 0x22, MOD_SHIFT); setMap(t, '&', 0x23, MOD_SHIFT);
+  setMap(t, '(', 0x25, MOD_SHIFT); setMap(t, ')', 0x26, MOD_SHIFT);
+  // AltGr combinations for brackets, backslash, @.
+  setMap(t, '{', 0x24, MOD_ALTGR); setMap(t, '[', 0x25, MOD_ALTGR);
+  setMap(t, ']', 0x26, MOD_ALTGR); setMap(t, '}', 0x27, MOD_ALTGR);
+  setMap(t, '\\', 0x2D, MOD_ALTGR); setMap(t, '@', 0x1C, MOD_ALTGR);
+}
+
+static void fillLayoutFr(uint16_t *t) {
+  // AZERTY: map by physical HID key position.
+  static const uint8_t letters[26] = {
+    0x14, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
+    0x10, 0x11, 0x12, 0x13, 0x04, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1D, 0x1B,
+    0x1C, 0x1A
+  };
+  for (int i = 0; i < 26; i++) {
+    setMap(t, 'a' + i, letters[i], 0);
+    setMap(t, 'A' + i, letters[i], MOD_SHIFT);
+  }
+  for (int i = 0; i < 10; i++) {
+    setMap(t, '0' + i, (uint8_t)(i == 0 ? 0x27 : (0x1E + i - 1)), 0);
+  }
+  setMap(t, ' ', 0x2C, 0); setMap(t, '~', 0x35, MOD_SHIFT);
+  setMap(t, '&', 0x1E, MOD_SHIFT); setMap(t, '"', 0x20, MOD_SHIFT);
+  setMap(t, '\'', 0x21, MOD_SHIFT); setMap(t, '(', 0x22, MOD_SHIFT);
+  setMap(t, '-', 0x23, MOD_SHIFT); setMap(t, '_', 0x25, MOD_SHIFT);
+  setMap(t, ')', 0x2D, 0); setMap(t, '=', 0x2E, 0); setMap(t, '+', 0x2E, MOD_SHIFT);
+  setMap(t, '^', 0x2F, 0); setMap(t, '$', 0x30, 0); setMap(t, '*', 0x31, 0);
+  setMap(t, '%', 0x34, 0); setMap(t, '<', 0x64, 0); setMap(t, '>', 0x64, MOD_SHIFT);
+  setMap(t, ',', 0x36, 0); setMap(t, '?', 0x36, MOD_SHIFT);
+  setMap(t, ';', 0x37, 0); setMap(t, ':', 0x37, MOD_SHIFT);
+  setMap(t, '!', 0x38, 0); setMap(t, '[', 0x22, MOD_ALTGR);
+  setMap(t, ']', 0x2D, MOD_ALTGR); setMap(t, '{', 0x25, MOD_ALTGR);
+  setMap(t, '}', 0x26, MOD_ALTGR); setMap(t, '@', 0x27, MOD_ALTGR);
+}
+
+static void initLayoutTables() {
+  fillLayoutUs(layoutTables[LAYOUT_US]);
+  fillLayoutUk(layoutTables[LAYOUT_UK]);
+  fillLayoutDe(layoutTables[LAYOUT_DE]);
+  fillLayoutFr(layoutTables[LAYOUT_FR]);
+  for (size_t i = 0; i < 128; i++) layoutTables[LAYOUT_RAW][i] = 0; // raw bypasses table
+}
+
+static const ExtKeyEntry EXT_US[] = {};
+static const ExtKeyEntry EXT_UK[] = {
+  {0xA3, 0x20, MOD_SHIFT}, // £
+  {0xAC, 0x35, 0}          // ¬
+};
+static const ExtKeyEntry EXT_DE[] = {
+  {0xDF, 0x2D, 0},             // ß
+  {0xE4, 0x34, 0},             // ä
+  {0xF6, 0x33, 0},             // ö
+  {0xFC, 0x2F, 0},             // ü
+  {0xA7, 0x20, MOD_SHIFT},     // §
+  {0xB0, 0x35, MOD_SHIFT},     // °
+  {0x20AC, 0x08, MOD_ALTGR}    // €
+};
+static const ExtKeyEntry EXT_FR[] = {
+  {0xE9, 0x1F, MOD_SHIFT},     // é
+  {0xE8, 0x24, MOD_SHIFT},     // è
+  {0xE7, 0x26, MOD_SHIFT},     // ç
+  {0xE0, 0x27, MOD_SHIFT},     // à
+  {0xF9, 0x33, 0},             // ù
+  {0xB2, 0x35, 0},             // ²
+  {0xA3, 0x30, MOD_SHIFT},     // £
+  {0x20AC, 0x08, MOD_ALTGR}    // €
+};
+
+static bool mapExtendedCodepoint(int cp, uint8_t &hid, uint8_t &mods) {
+  const ExtKeyEntry *table = NULL;
+  size_t count = 0;
+  switch (currentLayout) {
+    case LAYOUT_UK: table = EXT_UK; count = sizeof(EXT_UK) / sizeof(EXT_UK[0]); break;
+    case LAYOUT_DE: table = EXT_DE; count = sizeof(EXT_DE) / sizeof(EXT_DE[0]); break;
+    case LAYOUT_FR: table = EXT_FR; count = sizeof(EXT_FR) / sizeof(EXT_FR[0]); break;
+    default: break;
+  }
+  for (size_t i = 0; i < count; i++) {
+    if ((int)table[i].cp == cp) {
+      hid = table[i].hid;
+      mods = table[i].mods;
+      return true;
+    }
+  }
+  return false;
+}
+
+static const char *layoutName(LayoutId id) {
+  switch (id) {
+    case LAYOUT_UK: return "uk";
+    case LAYOUT_DE: return "de";
+    case LAYOUT_FR: return "fr";
+    case LAYOUT_RAW: return "raw";
+    default: return "us";
+  }
+}
+
+static LayoutId layoutIdFromName(const String &name) {
+  String s = name;
+  s.trim();
+  s.toLowerCase();
+  if (s == "uk" || s == "gb" || s == "en-gb" || s == "engb") return LAYOUT_UK;
+  if (s == "de" || s == "de-de" || s == "ger" || s == "qwertz") return LAYOUT_DE;
+  if (s == "fr" || s == "fr-fr" || s == "fra" || s == "azerty") return LAYOUT_FR;
+  if (s == "raw" || s == "hid" || s == "scan" || s == "scancode") return LAYOUT_RAW;
+  return LAYOUT_US;
+}
+
 static bool ansiActive = false;
 static String ansiBuf = "";
 static unsigned long ansiTs = 0;
+
+// UTF-8 decoder for non-ASCII characters (Latin-1 bytes are handled directly).
+static uint8_t utf8Need = 0;
+static uint32_t utf8Cp = 0;
+
+static void resetUtf8Decoder() {
+  utf8Need = 0;
+  utf8Cp = 0;
+}
 
 // NimBLE own-address types (numeric to avoid depending on host header macros here).
 static const uint8_t S2B_ADDR_PUBLIC = 0x00;
@@ -31,14 +246,27 @@ struct Settings {
   String bleName;
   String randmac;   // "off", "random", or "rpa"
   uint16_t escTimeoutMs;
+  uint16_t vid;
+  uint16_t pid;
+  uint16_t version;
   String seq[SEQUENCE_COUNT];
+  RemoteMap map[REMOTE_MAP_COUNT];
 };
 
 static Preferences prefs;
 static Settings settings;
 
+static const int LED_PIN = 48;
+static const int LED_ON_LEVEL = HIGH;  // Onboard LED on this ESP32-S3 board is active-high
+static const int LED_OFF_LEVEL = LOW;
+static const unsigned long LED_BLINK_MS = 500UL;
+static const unsigned long STATUS_WAITING_MS = 1000UL;
+static const unsigned long STATUS_CONNECTED_MS = 60000UL;
+
 unsigned long lastBeat = 0;
+unsigned long lastBlink = 0;
 bool ledState = false;
+bool lastStatusConnected = false;
 int lastRx = -1;
 
 static void settingsResetDefaults();
@@ -46,21 +274,49 @@ static void settingsLoad();
 static void settingsSave();
 static void printSettings();
 static void executeConfigCommand(String line);
+static int hexNibble(int c);
+static bool parseHexU16(const String &s, uint16_t &out);
+static bool parseHexBytes(const String &s, uint8_t *out, size_t cap, size_t &len);
+static RemoteMap *findRemoteMap(const String &name);
+static void sendRawKeyTap(uint8_t usage);
+static void sendConsumerTap(uint16_t usage);
+static void sendVendorTap(const uint8_t *data, size_t len);
 static void feedSequence(const String &s);
 static void ansiReset();
 static void ansiFinishStandalone();
 static bool handleAnsiByte(int c);
 static void startAnsiSequence();
+static bool handleChar(int c);
+static void sendText(const String &s);
 
 // --- Persistent settings (NVS via Preferences) ---
+static String sanitizeLayout(String s) {
+  s.trim();
+  s.toLowerCase();
+  LayoutId id = layoutIdFromName(s);
+  return String(layoutName(id));
+}
+
 static void settingsResetDefaults() {
   settings.layout = "us";
+  currentLayout = LAYOUT_US;
   settings.bleName = "ESP32-Digit-KBD";
   settings.randmac = "off";
   settings.escTimeoutMs = (uint16_t)ANSI_TIMEOUT_DEFAULT_MS;
+  settings.vid = 0x05AC;
+  settings.pid = 0x820A;
+  settings.version = 0x0210;
   ansiTimeoutMs = ANSI_TIMEOUT_DEFAULT_MS;
   for (int i = 0; i < SEQUENCE_COUNT; i++) {
     settings.seq[i] = "";
+  }
+  for (int i = 0; i < REMOTE_MAP_COUNT; i++) {
+    settings.map[i] = RemoteMap();
+    settings.map[i].name = "";
+    settings.map[i].type = RM_EMPTY;
+    settings.map[i].usage = 0;
+    settings.map[i].vendorLen = 0;
+    memset(settings.map[i].vendor, 0, sizeof(settings.map[i].vendor));
   }
 }
 
@@ -82,6 +338,107 @@ static String sanitizeRandmac(String s) {
   return "off";
 }
 
+static bool parseHexU16(const String &s, uint16_t &out) {
+  String t = s;
+  t.trim();
+  if (t.startsWith("0x") || t.startsWith("0X")) t = t.substring(2);
+  if (t.length() == 0 || t.length() > 4) return false;
+  uint32_t v = 0;
+  for (size_t i = 0; i < t.length(); i++) {
+    int n = hexNibble(t[i]);
+    if (n < 0) return false;
+    v = (v << 4) | (uint32_t)n;
+  }
+  out = (uint16_t)v;
+  return true;
+}
+
+static bool parseHexBytes(const String &s, uint8_t *out, size_t cap, size_t &len) {
+  String clean;
+  clean.reserve(s.length());
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == ' ' || c == '\t' || c == ',' || c == ':') continue;
+    clean += c;
+  }
+  if (clean.length() == 0 || (clean.length() % 2) != 0) return false;
+  size_t n = clean.length() / 2;
+  if (n > cap) return false;
+  for (size_t i = 0; i < n; i++) {
+    int h = hexNibble(clean[i * 2]);
+    int l = hexNibble(clean[i * 2 + 1]);
+    if (h < 0 || l < 0) return false;
+    out[i] = (uint8_t)((h << 4) | l);
+  }
+  len = n;
+  return true;
+}
+
+static String encodeRemoteMap(const RemoteMap &m) {
+  String s = m.name;
+  s += "|";
+  if (m.type == RM_KEY) {
+    s += "K ";
+    s += String((uint32_t)m.usage, HEX);
+  } else if (m.type == RM_CONSUMER) {
+    s += "C ";
+    s += String((uint32_t)m.usage, HEX);
+  } else if (m.type == RM_VENDOR) {
+    s += "V ";
+    for (uint8_t i = 0; i < m.vendorLen; i++) {
+      if (m.vendor[i] < 0x10) s += "0";
+      s += String((unsigned int)m.vendor[i], HEX);
+    }
+  } else {
+    s += "-";
+  }
+  return s;
+}
+
+static bool decodeRemoteMap(const String &encoded, RemoteMap &m) {
+  int bar = encoded.indexOf('|');
+  if (bar < 0) return false;
+  m.name = encoded.substring(0, bar);
+  m.name.toUpperCase();
+  String body = encoded.substring(bar + 1);
+  body.trim();
+  m.type = RM_EMPTY;
+  m.usage = 0;
+  m.vendorLen = 0;
+  memset(m.vendor, 0, sizeof(m.vendor));
+
+  if (body == "-") return true;
+  if (body.startsWith("K ")) {
+    if (!parseHexU16(body.substring(2), m.usage) || m.usage > 0xFF) return false;
+    m.type = RM_KEY;
+    return true;
+  }
+  if (body.startsWith("C ")) {
+    if (!parseHexU16(body.substring(2), m.usage)) return false;
+    m.type = RM_CONSUMER;
+    return true;
+  }
+  if (body.startsWith("V ")) {
+    size_t len = 0;
+    if (!parseHexBytes(body.substring(2), m.vendor, sizeof(m.vendor), len)) return false;
+    m.vendorLen = (uint8_t)len;
+    m.type = RM_VENDOR;
+    return true;
+  }
+  return false;
+}
+
+static RemoteMap *findRemoteMap(const String &name) {
+  String t = name;
+  t.toUpperCase();
+  for (int i = 0; i < REMOTE_MAP_COUNT; i++) {
+    if (settings.map[i].type != RM_EMPTY && settings.map[i].name == t) {
+      return &settings.map[i];
+    }
+  }
+  return NULL;
+}
+
 static void settingsLoad() {
   settingsResetDefaults();
   if (!prefs.begin("serial2ble", false)) {
@@ -89,8 +446,8 @@ static void settingsLoad() {
     return;
   }
 
-  settings.layout = prefs.getString("layout", "us");
-  if (settings.layout.length() == 0) settings.layout = "us";
+  settings.layout = sanitizeLayout(prefs.getString("layout", "us"));
+  currentLayout = layoutIdFromName(settings.layout);
   settings.bleName = sanitizeName(prefs.getString("name", "ESP32-Digit-KBD"));
   settings.randmac = sanitizeRandmac(prefs.getString("randmac", "off"));
   uint16_t savedEsc = prefs.getUShort("escms", (uint16_t)ANSI_TIMEOUT_DEFAULT_MS);
@@ -99,6 +456,14 @@ static void settingsLoad() {
   }
   settings.escTimeoutMs = savedEsc;
   ansiTimeoutMs = savedEsc;
+  settings.vid = prefs.getUShort("vid", settings.vid);
+  settings.pid = prefs.getUShort("pid", settings.pid);
+  settings.version = prefs.getUShort("ver", settings.version);
+  for (int i = 0; i < REMOTE_MAP_COUNT; i++) {
+    String key = String("map") + String(i);
+    String encoded = prefs.getString(key.c_str(), "");
+    if (encoded.length() > 0) decodeRemoteMap(encoded, settings.map[i]);
+  }
   for (int slot = 1; slot <= SEQUENCE_COUNT; slot++) {
     String key = sequenceKey(slot);
     String value = prefs.getString(key.c_str(), "");
@@ -117,6 +482,14 @@ static void settingsSave() {
   prefs.putString("name", settings.bleName);
   prefs.putString("randmac", settings.randmac);
   prefs.putUShort("escms", settings.escTimeoutMs);
+  prefs.putUShort("vid", settings.vid);
+  prefs.putUShort("pid", settings.pid);
+  prefs.putUShort("ver", settings.version);
+  for (int i = 0; i < REMOTE_MAP_COUNT; i++) {
+    String key = String("map") + String(i);
+    if (settings.map[i].type == RM_EMPTY) prefs.putString(key.c_str(), "");
+    else prefs.putString(key.c_str(), encodeRemoteMap(settings.map[i]));
+  }
   for (int slot = 1; slot <= SEQUENCE_COUNT; slot++) {
     String key = sequenceKey(slot);
     prefs.putString(key.c_str(), settings.seq[slot - 1]);
@@ -143,7 +516,16 @@ static void printSettings() {
   Serial.print("  name   : "); Serial.println(settings.bleName);
   Serial.print("  randmac: "); Serial.println(settings.randmac);
   Serial.print("  ESC timeout: "); Serial.print(settings.escTimeoutMs); Serial.println(" ms");
+  Serial.print("  VID/PID/version: ");
+  Serial.print(settings.vid, HEX); Serial.print("/");
+  Serial.print(settings.pid, HEX); Serial.print("/");
+  Serial.println(settings.version, HEX);
   printBleAddressInfo();
+  for (int i = 0; i < REMOTE_MAP_COUNT; i++) {
+    if (settings.map[i].type == RM_EMPTY) continue;
+    Serial.print("  map "); Serial.print(settings.map[i].name); Serial.print(": ");
+    Serial.println(encodeRemoteMap(settings.map[i]).substring(settings.map[i].name.length() + 1));
+  }
   for (int slot = 1; slot <= SEQUENCE_COUNT; slot++) {
     Serial.print("  seq"); Serial.print(slot); Serial.print(": ");
     if (settings.seq[slot - 1].length() == 0) {
@@ -169,10 +551,59 @@ static void sendKey(uint8_t key) {
   bleKeyboard.releaseAll();
 }
 
+static void sendRawKeyTap(uint8_t usage) {
+  if (usage == 0) {
+    Serial.println("[HID key] usage 0 ignored");
+    return;
+  }
+  Serial.print("[HID key 0x"); Serial.print(usage, HEX); Serial.println("]");
+  bleKeyboard.rawPress(usage);
+  delay(5);
+  bleKeyboard.rawRelease(usage);
+}
+
+static void sendConsumerTap(uint16_t usage) {
+  Serial.print("[HID consumer 0x"); Serial.print(usage, HEX); Serial.println("]");
+  bleKeyboard.sendConsumerUsage(usage);
+  delay(5);
+  bleKeyboard.releaseConsumerUsage();
+}
+
+static void sendVendorTap(const uint8_t *data, size_t len) {
+  Serial.print("[HID vendor "); Serial.print(len); Serial.println(" bytes]");
+  bleKeyboard.sendVendorReport(data, len);
+  delay(5);
+  bleKeyboard.releaseVendorReport();
+}
+
+static void sendRemoteMap(const RemoteMap &m) {
+  if (m.type == RM_KEY) sendRawKeyTap((uint8_t)m.usage);
+  else if (m.type == RM_CONSUMER) sendConsumerTap(m.usage);
+  else if (m.type == RM_VENDOR) sendVendorTap(m.vendor, m.vendorLen);
+}
+
+// Send an exact HID keyboard usage. BleKeyboard::press() treats values >= 136
+// as raw HID usages (k - 136), so add that offset to the usage ID.
+static void sendMappedKey(uint8_t hid, uint8_t mods) {
+  if (mods & MOD_SHIFT) bleKeyboard.press(KEY_LEFT_SHIFT);
+  if (mods & MOD_ALTGR) bleKeyboard.press(KEY_RIGHT_ALT);
+  bleKeyboard.press((uint8_t)(hid + 136));
+  delay(5);
+  bleKeyboard.releaseAll();
+  Serial.print("[HID ");
+  Serial.print(hid, HEX);
+  if (mods) {
+    Serial.print("+");
+    if (mods & MOD_SHIFT) Serial.print("S");
+    if (mods & MOD_ALTGR) Serial.print("A");
+  }
+  Serial.print("] ");
+}
+
 static bool handleChar(int c) {
   if (c < 0) return false;
 
-  // Control chars per spec
+  // Control chars are layout-independent.
   if (c == '\r' || c == '\n') {
     sendKey(KEY_RETURN);
     return true;
@@ -188,63 +619,48 @@ static bool handleChar(int c) {
     return true;
   }
 
-  // Letters: A-Z => Shift+letter, a-z => as-is
-  if (c >= 'A' && c <= 'Z') {
-    sendShifted((uint8_t)(c - 'A' + 'a'));
-    return true;
+  uint8_t hid = 0;
+  uint8_t mods = 0;
+  if (c < 128) {
+    if (currentLayout == LAYOUT_RAW) {
+      // Raw mode: the byte IS the HID usage ID (e.g. \x04 -> HID 'a').
+      hid = (uint8_t)c;
+    } else {
+      uint16_t encoded = layoutTables[currentLayout][c];
+      if (encoded == 0) return false;
+      hid = (uint8_t)(encoded & 0xFF);
+      mods = (uint8_t)(encoded >> 8);
+    }
+  } else if (!mapExtendedCodepoint(c, hid, mods)) {
+    return false;
   }
-  if (c >= 'a' && c <= 'z') {
-    sendKey((uint8_t)c);
-    return true;
-  }
 
-  // Digits
-  if (c >= '0' && c <= '9') {
-    sendKey((uint8_t)c);
-    return true;
-  }
+  sendMappedKey(hid, mods);
+  return true;
+}
 
-  // Symbols / punctuation (US layout)
-  switch (c) {
-    // send as-is
-    case ' ': sendKey(' '); return true;
-    case '`': sendKey('`'); return true;
-    case '-': sendKey('-'); return true;
-    case '=': sendKey('='); return true;
-    case '/': sendKey('/'); return true;
-    case ',': sendKey(','); return true;
-    case ';': sendKey(';'); return true;
-    case '\'': sendKey('\''); return true;
-    case '.': sendKey('.'); return true;
-    case '[': sendKey('['); return true;
-    case ']': sendKey(']'); return true;
-    case '\\': sendKey('\\'); return true;
-
-    // shifted symbols
-    case '~': sendShifted('`'); return true;
-    case '!': sendShifted('1'); return true;
-    case '@': sendShifted('2'); return true;
-    case '#': sendShifted('3'); return true;
-    case '$': sendShifted('4'); return true;
-    case '%': sendShifted('5'); return true;
-    case '^': sendShifted('6'); return true;
-    case '&': sendShifted('7'); return true;
-    case '*': sendShifted('8'); return true;
-    case '(': sendShifted('9'); return true;
-    case ')': sendShifted('0'); return true;
-    case '_': sendShifted('-'); return true;
-    case '+': sendShifted('='); return true;
-    case '<': sendShifted(','); return true;
-    case '>': sendShifted('.'); return true;
-    case '?': sendShifted('/'); return true;
-    case '{': sendShifted('['); return true;
-    case '}': sendShifted(']'); return true;
-    case '|': sendShifted('\\'); return true;
-    case '"': sendShifted('\''); return true;
-    case ':': sendShifted(';'); return true;
-
-    default:
-      return false;
+static void sendText(const String &s) {
+  uint8_t need = 0;
+  uint32_t cp = 0;
+  for (size_t i = 0; i < s.length(); i++) {
+    int c = (unsigned char)s[i];
+    if (need > 0) {
+      if ((c & 0xC0) == 0x80) {
+        cp = (cp << 6) | (uint32_t)(c & 0x3F);
+        need--;
+        if (need == 0) {
+          handleChar((int)cp);
+          cp = 0;
+        }
+        continue;
+      }
+      need = 0;
+      cp = 0;
+    }
+    if (c >= 0xC2 && c <= 0xDF) { need = 1; cp = (uint32_t)(c & 0x1F); }
+    else if (c >= 0xE0 && c <= 0xEF) { need = 2; cp = (uint32_t)(c & 0x0F); }
+    else if (c >= 0xF0 && c <= 0xF4) { need = 3; cp = (uint32_t)(c & 0x07); }
+    else handleChar(c);
   }
 }
 
@@ -271,6 +687,7 @@ static String escBuffer = "";      // used for token mode
 static String escHex = "";         // used for hex mode
 static String cfgBuffer = "";      // used for config line mode
 static bool pendingSleep = false;  // "sleep"/"wait" expects next token as milliseconds
+static uint8_t pendingHidType = 0; // 1=keyboard usage, 2=consumer usage, 3=vendor bytes
 
 static int hexNibble(int c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -340,6 +757,46 @@ static void processEscapedTokenOnce(const String &token) {
   String t = token;
   t.toUpperCase();
 
+  // Generic HID input: \ KEY 3A, \ CONSUMER 0030, \ VENDOR 010203
+  if (pendingHidType == 1) {
+    pendingHidType = 0;
+    uint16_t usage = 0;
+    if (parseHexU16(t, usage) && usage <= 0xFF) sendRawKeyTap((uint8_t)usage);
+    else Serial.println("[HID key invalid usage]");
+    return;
+  }
+  if (pendingHidType == 2) {
+    pendingHidType = 0;
+    uint16_t usage = 0;
+    if (parseHexU16(t, usage)) sendConsumerTap(usage);
+    else Serial.println("[HID consumer invalid usage]");
+    return;
+  }
+  if (pendingHidType == 3) {
+    pendingHidType = 0;
+    uint8_t bytes[REMOTE_MAP_VENDOR_MAX];
+    size_t len = 0;
+    if (parseHexBytes(t, bytes, sizeof(bytes), len)) sendVendorTap(bytes, len);
+    else Serial.println("[HID vendor invalid hex]");
+    return;
+  }
+
+  if (t == "KEY" || t == "K") {
+    pendingHidType = 1;
+    Serial.print("[HID key expects usage] ");
+    return;
+  }
+  if (t == "CONSUMER" || t == "CONS" || t == "C") {
+    pendingHidType = 2;
+    Serial.print("[HID consumer expects usage] ");
+    return;
+  }
+  if (t == "VENDOR" || t == "VEND" || t == "V") {
+    pendingHidType = 3;
+    Serial.print("[HID vendor expects hex bytes] ");
+    return;
+  }
+
   // sleep/wait N: "sleep" or "wait" sets pendingSleep; the next token is ms.
   // Also support compact forms like sleep:100 / wait=100.
   if (t == "SLEEP" || t == "WAIT") {
@@ -379,6 +836,13 @@ static void processEscapedTokenOnce(const String &token) {
     }
   }
 
+  // User-defined remote map (e.g. \ POWER after \#map POWER CONSUMER 0030)
+  RemoteMap *m = findRemoteMap(t);
+  if (m != NULL) {
+    sendRemoteMap(*m);
+    return;
+  }
+
   // Hex token like 0x41 or x41
   if ((t.startsWith("0X") && t.length() == 4) || (t.startsWith("X") && t.length() == 3)) {
     int start = t.startsWith("0X") ? 2 : 1;
@@ -390,14 +854,17 @@ static void processEscapedTokenOnce(const String &token) {
     }
   }
 
-  // Fallback: send token chars as usual
-  for (size_t i = 0; i < token.length(); i++) {
-    handleChar((unsigned char)token[i]);
-  }
+  // Fallback: send token chars as text (UTF-8 aware).
+  sendText(token);
 }
 
 static void processEscapedToken(const String &token) {
   if (token.length() == 0) return;
+
+  if (pendingHidType != 0) {
+    processEscapedTokenOnce(token);
+    return;
+  }
 
   if (pendingSleep) {
     pendingSleep = false;
@@ -459,6 +926,10 @@ static void endTokenMode(bool announce) {
   if (pendingSleep) {
     pendingSleep = false;
     Serial.print("[WAIT missing ms] ");
+  }
+  if (pendingHidType != 0) {
+    pendingHidType = 0;
+    Serial.print("[HID missing value] ");
   }
   if (announce) Serial.print("[ESC token-mode end] ");
   escState = ESC_NONE;
@@ -556,6 +1027,7 @@ static void ansiReset() {
   ansiActive = false;
   ansiBuf = "";
   ansiTs = 0;
+  pendingHidType = 0;
 }
 
 static void ansiFinishStandalone() {
@@ -571,6 +1043,9 @@ static void startAnsiSequence() {
     escState = ESC_NONE;
     escHex = "";
   }
+  resetUtf8Decoder();
+  pendingSleep = false;
+  pendingHidType = 0;
   ansiActive = true;
   ansiBuf = "";
   ansiTs = millis();
@@ -623,6 +1098,35 @@ static bool handleAnsiByte(int c) {
 
 static bool handleCharWithEscapes(int c) {
   if (c < 0) return false;
+  // Decode UTF-8 (and pass through Latin-1 bytes) for normal character input.
+  if (c >= 0x80 && !ansiActive && escState != ESC_HEX && escState != ESC_CONFIG_LINE) {
+    if (utf8Need > 0) {
+      if ((c & 0xC0) == 0x80) {
+        utf8Cp = (utf8Cp << 6) | (uint32_t)(c & 0x3F);
+        utf8Need--;
+        if (utf8Need == 0) {
+          int cp = (int)utf8Cp;
+          utf8Cp = 0;
+          return handleDecodedCharWithEscapes(cp);
+        }
+        return true; // still collecting
+      }
+      // Bad continuation: drop the pending UTF-8 and continue with this byte.
+      resetUtf8Decoder();
+    }
+    if (c >= 0xC2 && c <= 0xDF) { utf8Need = 1; utf8Cp = (uint32_t)(c & 0x1F); return true; }
+    if (c >= 0xE0 && c <= 0xEF) { utf8Need = 2; utf8Cp = (uint32_t)(c & 0x0F); return true; }
+    if (c >= 0xF0 && c <= 0xF4) { utf8Need = 3; utf8Cp = (uint32_t)(c & 0x07); return true; }
+    // Latin-1 single-byte (or C1 control) - treat as codepoint directly.
+    return handleDecodedCharWithEscapes(c);
+  }
+
+  if (utf8Need > 0) resetUtf8Decoder();
+  return handleDecodedCharWithEscapes(c);
+}
+
+static bool handleDecodedCharWithEscapes(int c) {
+  if (c < 0) return false;
 
   if (ansiActive) return handleAnsiByte(c);
   if (c == 0x1B) {
@@ -647,12 +1151,16 @@ static bool handleCharWithEscapes(int c) {
       if (c == ' ') {
         escState = ESC_SPACE_STRING;
         escBuffer = "";
+        pendingSleep = false;
+        pendingHidType = 0;
         Serial.print("[ESC token mode]");
         return true;
       }
       if (c == '#') {
         escState = ESC_CONFIG_LINE;
         cfgBuffer = "";
+        pendingSleep = false;
+        pendingHidType = 0;
         Serial.print("[CFG mode] ");
         return true;
       }
@@ -753,6 +1261,9 @@ static bool parseSlot(const String &s, int &slot) {
 }
 
 static void feedSequence(const String &s) {
+  resetUtf8Decoder();
+  pendingSleep = false;
+  pendingHidType = 0;
   if (ansiActive) ansiReset(); // stored sequences use token mode, not raw ESC bytes
   if (escState == ESC_CONFIG_LINE) {
     escState = ESC_NONE;
@@ -799,16 +1310,22 @@ static void executeConfigCommand(String line) {
   if (cmd == "help" || cmd == "?") {
     Serial.println("Config commands (type \\# then command then Enter):");
     Serial.println("  show                 Print settings and sequences");
-    Serial.println("  layout <name>        Set stored layout name (only 'us' mapping is implemented)");
+    Serial.println("  layout <name>        us | uk | de | fr | raw (applies immediately)");
     Serial.println("  name <text>          Set BLE device name (max 15 chars, applies after reboot)");
     Serial.println("  randmac <mode>       off | random | rpa (alias: mac; applies after reboot)");
     Serial.println("  esctimeout <ms>      ESC sequence timeout 2..1024 ms (alias: escms; immediate)");
+    Serial.println("  vid|pid|version <hex> BLE HID identity (applies after reboot)");
+    Serial.println("  map <name> KEY <hex>       Map token to keyboard usage (e.g. 3A)");
+    Serial.println("  map <name> CONSUMER <hex>  Map token to consumer usage (e.g. 0030)");
+    Serial.println("  map <name> VENDOR <hex>    Map token to vendor bytes (e.g. 0102FF)");
+    Serial.println("  unmap <name>         Remove a named mapping");
     Serial.println("  seq <1-10> <text>    Store sequence (max 120 chars; empty erases slot)");
     Serial.println("  play <1-10>          Play stored sequence");
     Serial.println("  erase <1-10>         Erase one sequence slot");
     Serial.println("  clear                Reset all settings to defaults");
     Serial.println("  reboot               Reboot to apply BLE name/MAC changes");
     Serial.println("Key tokens: \\ ENTER \\ ESC \\ F1 .. \\ F24 \\ BKSP*5 \\ sleep 100");
+    Serial.println("Generic HID tokens: \\ KEY 3A \\ CONSUMER 0030 \\ VENDOR 0102FF \\ <mapped-name>");
     Serial.println("Also parsed directly: ANSI ESC sequences (F1-F24, arrows, Home/End, Del, PgUp/PgDn)");
     return;
   }
@@ -820,16 +1337,15 @@ static void executeConfigCommand(String line) {
 
   if (cmd == "layout") {
     if (rest.length() == 0) {
-      Serial.print("[CFG] layout is '"); Serial.print(settings.layout); Serial.println("'");
+      Serial.print("[CFG] layout is '"); Serial.print(settings.layout);
+      Serial.println("' (us|uk|de|fr|raw)");
       return;
     }
-    settings.layout = rest;
-    if (settings.layout.length() > 16) settings.layout = settings.layout.substring(0, 16);
+    settings.layout = sanitizeLayout(rest);
+    currentLayout = layoutIdFromName(settings.layout);
     settingsSave();
-    if (settings.layout != "us") {
-      Serial.print("[CFG] NOTE: layout '"); Serial.print(settings.layout);
-      Serial.println("' stored, but only 'us' key mapping is implemented.");
-    }
+    Serial.print("[CFG] layout set to '"); Serial.print(settings.layout);
+    Serial.println("' (applies immediately)");
     return;
   }
 
@@ -878,6 +1394,111 @@ static void executeConfigCommand(String line) {
     settingsSave();
     Serial.print("[CFG] ESC timeout set to "); Serial.print(ms);
     Serial.println(" ms (applies immediately)");
+    return;
+  }
+
+  if (cmd == "vid" || cmd == "pid" || cmd == "version" || cmd == "ver") {
+    if (rest.length() == 0) {
+      Serial.print("[CFG] identity "); Serial.print(cmd); Serial.print(" = ");
+      uint16_t value = (cmd == "vid") ? settings.vid : (cmd == "pid") ? settings.pid : settings.version;
+      Serial.println(value, HEX);
+      return;
+    }
+    uint16_t value = 0;
+    if (!parseHexU16(rest, value)) {
+      Serial.println("[CFG] expected 1..4 hex digits (optional 0x prefix)");
+      return;
+    }
+    if (cmd == "vid") settings.vid = value;
+    else if (cmd == "pid") settings.pid = value;
+    else settings.version = value;
+    settingsSave();
+    Serial.print("[CFG] "); Serial.print(cmd); Serial.print(" set to ");
+    Serial.print(value, HEX); Serial.println(" (applies after reboot)");
+    return;
+  }
+
+  if (cmd == "map") {
+    String nameStr, typeStr, valueStr, rest2;
+    splitFirstToken(rest, nameStr, rest2);
+    splitFirstToken(rest2, typeStr, valueStr);
+    nameStr.trim();
+    typeStr.toLowerCase();
+    if (nameStr.length() == 0 || nameStr.length() > REMOTE_MAP_NAME_MAX || valueStr.length() == 0) {
+      Serial.print("[CFG] usage: map <name> KEY|CONSUMER|VENDOR <hex>");
+      return;
+    }
+    nameStr.toUpperCase();
+
+    RemoteMap m;
+    m.name = nameStr;
+    m.type = RM_EMPTY;
+    m.usage = 0;
+    m.vendorLen = 0;
+    memset(m.vendor, 0, sizeof(m.vendor));
+
+    if (typeStr == "key" || typeStr == "k") {
+      uint16_t usage = 0;
+      if (!parseHexU16(valueStr, usage) || usage > 0xFF) {
+        Serial.println("[CFG] KEY usage must be 00..FF");
+        return;
+      }
+      m.type = RM_KEY;
+      m.usage = usage;
+    } else if (typeStr == "consumer" || typeStr == "cons" || typeStr == "c") {
+      uint16_t usage = 0;
+      if (!parseHexU16(valueStr, usage)) {
+        Serial.println("[CFG] CONSUMER usage must be 0000..FFFF");
+        return;
+      }
+      m.type = RM_CONSUMER;
+      m.usage = usage;
+    } else if (typeStr == "vendor" || typeStr == "vend" || typeStr == "v") {
+      size_t len = 0;
+      if (!parseHexBytes(valueStr, m.vendor, sizeof(m.vendor), len)) {
+        Serial.println("[CFG] VENDOR expects even-length hex, max 16 bytes");
+        return;
+      }
+      m.vendorLen = (uint8_t)len;
+      m.type = RM_VENDOR;
+    } else {
+      Serial.println("[CFG] usage: map <name> KEY|CONSUMER|VENDOR <hex>");
+      return;
+    }
+
+    int idx = -1;
+    for (int i = 0; i < REMOTE_MAP_COUNT; i++) {
+      if (settings.map[i].name == nameStr) { idx = i; break; }
+    }
+    if (idx < 0) {
+      for (int i = 0; i < REMOTE_MAP_COUNT; i++) {
+        if (settings.map[i].type == RM_EMPTY) { idx = i; break; }
+      }
+    }
+    if (idx < 0) {
+      Serial.print("[CFG] map table full ("); Serial.print(REMOTE_MAP_COUNT);
+      Serial.println(" entries)");
+      return;
+    }
+    settings.map[idx] = m;
+    settingsSave();
+    Serial.print("[CFG] mapped "); Serial.print(nameStr); Serial.print(" -> ");
+    Serial.println(encodeRemoteMap(m).substring(nameStr.length() + 1));
+    return;
+  }
+
+  if (cmd == "unmap") {
+    RemoteMap *m = findRemoteMap(rest);
+    if (m == NULL) {
+      Serial.print("[CFG] no map named '"); Serial.print(rest); Serial.println("'");
+      return;
+    }
+    String removed = m->name;
+    *m = RemoteMap();
+    m->name = "";
+    m->type = RM_EMPTY;
+    settingsSave();
+    Serial.print("[CFG] unmapped "); Serial.println(removed);
     return;
   }
 
@@ -952,7 +1573,8 @@ static void executeConfigCommand(String line) {
 }
 
 void setup() {
-  pinMode(48, OUTPUT); // Onboard LED on ESP32-S3 Super Mini
+  pinMode(LED_PIN, OUTPUT); // Onboard LED on ESP32-S3 Super Mini
+  digitalWrite(LED_PIN, LED_OFF_LEVEL);
 
   Serial.begin(115200);
   unsigned long t0 = millis();
@@ -967,12 +1589,15 @@ void setup() {
   Serial.println(millis());
   Serial.flush();
 
+  initLayoutTables();
   settingsLoad();
   Serial.print("[CFG] loaded layout='"); Serial.print(settings.layout);
   Serial.print("' name='"); Serial.print(settings.bleName);
   Serial.print("' randmac='"); Serial.print(settings.randmac);
   Serial.print("' ESC timeout="); Serial.print(settings.escTimeoutMs);
-  Serial.println("ms");
+  Serial.print("ms VID/PID/ver="); Serial.print(settings.vid, HEX);
+  Serial.print("/"); Serial.print(settings.pid, HEX);
+  Serial.print("/"); Serial.println(settings.version, HEX);
   Serial.flush();
 
   uint8_t ownAddrType = S2B_ADDR_PUBLIC;
@@ -1000,6 +1625,9 @@ void setup() {
     }
   }
 
+  bleKeyboard.set_vendor_id(settings.vid);
+  bleKeyboard.set_product_id(settings.pid);
+  bleKeyboard.set_version(settings.version);
   bleKeyboard.setName(settings.bleName.c_str());
   bleKeyboard.begin();  // calls BLEDevice::init again, which is a no-op when initialized
   Serial.println("BLE keyboard started.");
@@ -1010,12 +1638,27 @@ void setup() {
 }
 
 void loop() {
-  if (millis() - lastBeat > 1000) {
-    lastBeat = millis();
+  bool connected = bleKeyboard.isConnected();
+
+  if (connected) {
+    // Connected: keep the LED off.
+    ledState = false;
+    digitalWrite(LED_PIN, LED_OFF_LEVEL);
+  } else if (millis() - lastBlink >= LED_BLINK_MS) {
+    // Waiting for connection: toggle every 0.5s.
+    lastBlink = millis();
     ledState = !ledState;
-    digitalWrite(48, ledState); // Blink LED every second to prove CPU is alive
+    digitalWrite(LED_PIN, ledState ? LED_ON_LEVEL : LED_OFF_LEVEL);
+  }
+
+  // Status line: every 1s while waiting, at most every 60s once connected.
+  // Also print immediately when the connection state changes.
+  unsigned long statusInterval = connected ? STATUS_CONNECTED_MS : STATUS_WAITING_MS;
+  if (connected != lastStatusConnected || (millis() - lastBeat) >= statusInterval) {
+    lastBeat = millis();
+    lastStatusConnected = connected;
     Serial.print("Alive | BLE: ");
-    Serial.println(bleKeyboard.isConnected() ? "CONNECTED" : "WAITING");
+    Serial.println(connected ? "CONNECTED" : "WAITING");
     Serial.flush();
   }
 

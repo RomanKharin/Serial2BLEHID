@@ -17,7 +17,7 @@ jobs:
           path: |
             ~/.arduino15
             ~/Arduino/libraries
-          key: esp32-2.0.17-ble-kbd-${{ hashFiles('arduino-cli.yaml') }}
+          key: esp32-2.0.17-ble-kbd-${{ hashFiles('arduino-cli.yaml', 'patches/*.patch') }}
 
       - name: Install ESP32 Core & BLE Library
         if: steps.arduino-cache.outputs.cache-hit != 'true'
@@ -30,6 +30,13 @@ jobs:
           mkdir -p ~/Arduino/libraries
           curl -L https://github.com/T-vK/ESP32-BLE-Keyboard/releases/download/0.3.2-beta/ESP32-BLE-Keyboard.zip -o lib.zip
           unzip lib.zip -d ~/Arduino/libraries/
+
+      - name: Apply Generic HID Patch
+        run: |
+          LIB="$HOME/Arduino/libraries/ESP32-BLE-Keyboard"
+          if ! grep -q "rawPress" "$LIB/BleKeyboard.h"; then
+            (cd "$LIB" && patch -p1 < "$GITHUB_WORKSPACE/patches/esp32-ble-keyboard-generic-hid.patch")
+          fi
 
       - name: Compile Binary
         run: |

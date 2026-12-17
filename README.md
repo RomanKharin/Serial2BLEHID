@@ -8,7 +8,8 @@ Intended for debug/testing: type digits (or send them from a terminal) over seri
 
 - USB CDC serial input (`115200`)
 - BLE HID keyboard output (NimBLE, device name: `ESP32-Digit-KBD`)
-- Supported input (US layout mapping):
+- Supported keyboard layouts: `us` (default), `uk`, `de`, `fr`, and `raw` HID usage mode
+- Supported input (layout mapping applies to printable chars):
   - `0`-`9`, `a`-`z`, space, `` ` ``, `-`, `=`, `/`, `,`, `;`, `'`, `.`, `[`, `]`, `\\` -> sent as-is
   - `A`-`Z` -> sent as `Shift + letter`
   - `~ ! @ # $ % ^ & * ( ) _ + < > ? { } | " :` -> sent as `Shift + key`
@@ -24,7 +25,9 @@ Intended for debug/testing: type digits (or send them from a terminal) over seri
   - Function keys: `F1` through `F24` (e.g. `\ F1 F12 F24`)
   - Wait/sleep: `\ sleep 100` or `\ wait 100` (milliseconds; next token after `sleep`/`wait` is the delay). Compact form: `\ sleep:100` / `\ wait=100`. Max delay: 60000 ms.
   - Repeat any token with `*N`: `\ bksp*5 A B C` sends Backspace 5 times, then `A`, `B`, `C` (max repeat: 100).
-- Persistent settings in NVS: keyboard layout name, BLE device name, and 10 prerecorded sequence slots (120 chars each)
+  - Generic HID tokens: `\ KEY 3A` (keyboard usage), `\ CONSUMER 0030` (consumer usage), `\ VENDOR 0102FF` (raw vendor bytes), or any name defined with `map`.
+- Persistent settings in NVS: keyboard layout, BLE name, identity VID/PID/version, named HID maps, and 10 prerecorded sequences
+- Generic remote profiles: configurable BLE identity plus keyboard/consumer/vendor HID usage tokens, so other remotes can be emulated without firmware changes
 - BLE MAC options: public (default), fresh random static address per boot, or RPA mode
 - Serial debug output (`Alive | BLE: WAITING/CONNECTED`, RX echo)
 
@@ -219,15 +222,20 @@ Commands:
 | Command | Meaning |
 |---|---|
 | `show` | Print stored settings, BLE addresses, and all 10 sequence slots |
-| `layout <name>` | Store a layout name (default `us`; see note below) |
+| `layout <name>` | Set keyboard layout: `us`, `uk`, `de`, `fr`, `raw` (applies immediately) |
 | `name <text>` | Store BLE device name, max 15 chars (applies after reboot) |
 | `mac <off\|random\|rpa>` / `randmac ...` | Store MAC mode (applies after reboot) |
 | `esctimeout <2-1024>` / `escms ...` | Store standalone-Esc timeout in ms (applies immediately, default `40`) |
+| `vid\|pid\|version <hex>` | Store BLE HID identity, 1-4 hex digits (applies after reboot) |
+| `map <name> KEY <hex>` | Map a token name to an 8-bit keyboard usage (e.g. `3A`) |
+| `map <name> CONSUMER <hex>` | Map a token name to a 16-bit consumer usage (e.g. `0030`) |
+| `map <name> VENDOR <hex>` | Map a token name to raw vendor report bytes (e.g. `0102FF`, max 16 bytes) |
+| `unmap <name>` | Remove a named mapping |
 | `seq <1-10> <text>` | Store a sequence in a slot, max 120 chars; empty text erases it |
 | `play <1-10>` | Play a stored sequence (requires BLE connection) |
 | `erase <1-10>` | Erase one slot |
 | `clear` | Restore all defaults |
-| `reboot` | Reboot to apply name/MAC changes |
+| `reboot` | Reboot to apply name/MAC/VID/PID/version changes |
 
 Example:
 
@@ -249,11 +257,50 @@ Sequence text uses the same serial escape language described above, so `\ ENTER`
 
 Notes:
 
-- Only the `us` key mapping is currently implemented. `layout` stores the name as a setting for future layout support, but a non-`us` value does not change scancodes yet.
+- `layout us` / `layout uk` / `layout de` / `layout fr` map typed characters to HID scancodes for a host OS using that layout. Example: with `uk`, typing `£` (Latin-1 `0xA3` or UTF-8 `C2 A3`) sends `Shift + 3`, and `#` sends the ISO `#` key (HID `0x32`). Aliases: `gb`/`en-gb`, `de-de`, `fr-fr`.
+- `layout raw` bypasses character mapping: each input byte is sent as the exact HID usage ID, so `0x04` sends HID "a". This is intended for low-level debug injection. Use `\xNN` to send exact usage IDs.
+- Non-ASCII input is accepted in both Latin-1 (`£` = `0xA3`) and UTF-8 (`£` = `C2 A3`) forms where the selected layout defines a mapping.
 - `randmac off` uses the factory public BLE address (default).
 - `randmac random` generates a fresh random static BLE address on every boot. This was verified with a BLE scanner: the advertised address changes across reboots. Paired hosts will see a "new" device each boot.
 - `randmac rpa` selects NimBLE resolvable-private-address mode. It is experimental on this ESP32-S3/NimBLE build; use `off` if scanning or connecting behaves oddly.
 - `show` prints both the identity address and (when present) the random address; `BLEDevice::getAddress()` itself prefers the public identity address, so the random address is printed separately.
+
+## Generic remote profiles
+
+Instead of hard-coding one remote, store its identity and button map in NVS:
+
+```text
+\#vid 1D5A
+\#pid C081
+\#version 0003
+\#map POWER CONSUMER 0030
+\#map SOURCE KEY 3A
+\#map TV KEY EF
+\#map VENDTEST VENDOR 0102FF
+\#reboot
+```
+
+Then send the named tokens:
+
+```text
+\ POWER SOURCE TV VENDTEST
+```
+
+You can also send one-off usages without storing a map:
+
+```text
+\ KEY 3A
+\ CONSUMER 0040
+\ VENDOR 0102
+```
+
+Notes:
+
+- Keyboard usages are 8-bit HID Keyboard/Keypad page values. Use `\xNN`-style hex above `0x7F` (for example `EF`, `F1`) where the host expects reserved/vendor keyboard codes.
+- Consumer usages are 16-bit HID Consumer page values (`0030` = Power, `0040` = Menu).
+- Vendor bytes are sent on a 32-byte `0xFF00` vendor input report; bytes are zero-padded. This is only useful when the target host expects that report format.
+- VID/PID/version changes require `\#reboot`; named maps and generic tokens work immediately.
+- Up to 32 named maps are stored; names are case-insensitive, max 12 chars.
 
 ## Build locally
 
