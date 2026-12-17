@@ -20,12 +20,14 @@ Intended for debug/testing: type digits (or send them from a terminal) over seri
   - `\\` -> send literal backslash key
   - `\ ` (backslash + space) -> start space-separated token mode; each token is processed immediately on the next space/tab, and any pending token is flushed on EOL
   - `\xNN` -> read 2 hex chars and send the resulting byte/char
+  - `\kHH` -> send a raw keyboard HID usage (2 hex chars), e.g. `\k3A` / `\kEF`
+  - `\cHHHH` -> send a 16-bit Consumer HID usage (4 hex chars), e.g. `\c0030` (Power), `\c0040` (Menu)
   - `\<other>` -> fallback: send `<other>` as usual
   - Named commands in `\ ` token mode: `ENTER/RETURN`, `TAB`, `ESC/ESCAPE`, `SPACE`, `BKSP/BACKSPACE/BS`, `DEL/DELETE`, `0xNN`/`xNN`
   - Function keys: `F1` through `F24` (e.g. `\ F1 F12 F24`)
   - Wait/sleep: `\ sleep 100` or `\ wait 100` (milliseconds; next token after `sleep`/`wait` is the delay). Compact form: `\ sleep:100` / `\ wait=100`. Max delay: 60000 ms.
   - Repeat any token with `*N`: `\ bksp*5 A B C` sends Backspace 5 times, then `A`, `B`, `C` (max repeat: 100).
-  - Generic HID tokens: `\ KEY 3A` (keyboard usage), `\ CONSUMER 0030` (consumer usage), `\ VENDOR 0102FF` (raw vendor bytes), or any name defined with `map`.
+  - Generic HID tokens: `\ KEY 3A` / `\k3A` (keyboard usage), `\ CONSUMER 0030` / `\c0030` (consumer usage), `\ VENDOR 0102FF` (raw vendor bytes), or any name defined with `map`.
 - Persistent settings in NVS: keyboard layout, BLE name, identity VID/PID/version, named HID maps, and 10 prerecorded sequences
 - Generic remote profiles: configurable BLE identity plus keyboard/consumer/vendor HID usage tokens, so other remotes can be emulated without firmware changes
 - BLE MAC options: public (default), fresh random static address per boot, or RPA mode

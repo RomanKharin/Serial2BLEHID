@@ -669,6 +669,8 @@ static void sendText(const String &s) {
 //   "\\"        -> send backslash
 //   "\ "        -> token mode: process tokens immediately on space/tab, EOL flushes last token
 //   "\xNN"      -> wait for 2 hex chars, send resulting byte as a char
+//   "\kHH"      -> wait for 2 hex chars, send raw keyboard HID usage
+//   "\cHHHH"    -> wait for 4 hex chars, send consumer HID usage
 //   "\<other>"  -> fallback: send <other> as usual
 //   "\#cmd"     -> config line mode: cmd is read until EOL (not sent to BLE)
 // Token mode also supports:
@@ -679,6 +681,7 @@ enum EscapeState {
   ESC_SEEN_BACKSLASH,
   ESC_SPACE_STRING,
   ESC_HEX,
+  ESC_COMPACT_HID,           // "\kHH" or "\cHHHH"
   ESC_CONFIG_LINE            // "\# <command>" until end of line
 };
 
@@ -688,6 +691,8 @@ static String escHex = "";         // used for hex mode
 static String cfgBuffer = "";      // used for config line mode
 static bool pendingSleep = false;  // "sleep"/"wait" expects next token as milliseconds
 static uint8_t pendingHidType = 0; // 1=keyboard usage, 2=consumer usage, 3=vendor bytes
+static uint8_t escCompactHidType = 0; // 1=keyboard, 2=consumer
+static uint8_t escCompactHidLen = 0;  // expected hex chars (2 or 4)
 
 static int hexNibble(int c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -1028,6 +1033,8 @@ static void ansiReset() {
   ansiBuf = "";
   ansiTs = 0;
   pendingHidType = 0;
+  escCompactHidType = 0;
+  escCompactHidLen = 0;
 }
 
 static void ansiFinishStandalone() {
@@ -1042,6 +1049,8 @@ static void startAnsiSequence() {
   else if (escState != ESC_NONE) {
     escState = ESC_NONE;
     escHex = "";
+    escCompactHidType = 0;
+    escCompactHidLen = 0;
   }
   resetUtf8Decoder();
   pendingSleep = false;
@@ -1099,7 +1108,7 @@ static bool handleAnsiByte(int c) {
 static bool handleCharWithEscapes(int c) {
   if (c < 0) return false;
   // Decode UTF-8 (and pass through Latin-1 bytes) for normal character input.
-  if (c >= 0x80 && !ansiActive && escState != ESC_HEX && escState != ESC_CONFIG_LINE) {
+  if (c >= 0x80 && !ansiActive && escState != ESC_HEX && escState != ESC_COMPACT_HID && escState != ESC_CONFIG_LINE) {
     if (utf8Need > 0) {
       if ((c & 0xC0) == 0x80) {
         utf8Cp = (utf8Cp << 6) | (uint32_t)(c & 0x3F);
@@ -1170,6 +1179,22 @@ static bool handleDecodedCharWithEscapes(int c) {
         Serial.print("[ESC hex]");
         return true;
       }
+      if (c == 'k' || c == 'K') {
+        escState = ESC_COMPACT_HID;
+        escCompactHidType = 1;
+        escCompactHidLen = 2;
+        escHex = "";
+        Serial.print("[ESC key]");
+        return true;
+      }
+      if (c == 'c' || c == 'C') {
+        escState = ESC_COMPACT_HID;
+        escCompactHidType = 2;
+        escCompactHidLen = 4;
+        escHex = "";
+        Serial.print("[ESC consumer]");
+        return true;
+      }
       // fallback: send the char as usual
       escState = ESC_NONE;
       Serial.print("[ESC fallback] ");
@@ -1217,6 +1242,39 @@ static bool handleDecodedCharWithEscapes(int c) {
         return handleChar(value);
       }
       return true; // waiting for second nibble
+    }
+
+    case ESC_COMPACT_HID: {
+      int n = hexNibble(c);
+      if (n < 0) {
+        Serial.print("[ESC HID invalid] ");
+        escState = ESC_NONE;
+        escHex = "";
+        escCompactHidType = 0;
+        escCompactHidLen = 0;
+        return handleChar(c);
+      }
+      escHex += (char)c;
+      if ((uint8_t)escHex.length() >= escCompactHidLen) {
+        uint16_t value = 0;
+        bool ok = parseHexU16(escHex, value);
+        uint8_t type = escCompactHidType;
+        escState = ESC_NONE;
+        escHex = "";
+        escCompactHidType = 0;
+        escCompactHidLen = 0;
+        if (!ok) {
+          Serial.print("[ESC HID invalid] ");
+          return handleChar(c);
+        }
+        if (type == 1) {
+          sendRawKeyTap((uint8_t)value);
+        } else if (type == 2) {
+          sendConsumerTap(value);
+        }
+        return true;
+      }
+      return true;
     }
 
     case ESC_CONFIG_LINE:
