@@ -1,0 +1,183 @@
+--- a/BleKeyboard.h
++++ b/BleKeyboard.h
+@@ -135,6 +135,8 @@
+   BLECharacteristic* inputKeyboard;
+   BLECharacteristic* outputKeyboard;
+   BLECharacteristic* inputMediaKeys;
++  BLECharacteristic* inputConsumerUsages;
++  BLECharacteristic* inputVendor;
+   BLEAdvertising*    advertising;
+   KeyReport          _keyReport;
+   MediaKeyReport     _mediaKeyReport;
+@@ -155,6 +157,12 @@
+   void end(void);
+   void sendReport(KeyReport* keys);
+   void sendReport(MediaKeyReport* keys);
++  size_t rawPress(uint8_t usage);
++  size_t rawRelease(uint8_t usage);
++  size_t sendConsumerUsage(uint16_t usage);
++  size_t releaseConsumerUsage();
++  size_t sendVendorReport(const uint8_t *data, size_t len);
++  size_t releaseVendorReport();
+   size_t press(uint8_t k);
+   size_t press(const MediaKeyReport k);
+   size_t release(uint8_t k);
+--- a/BleKeyboard.cpp
++++ b/BleKeyboard.cpp
+@@ -1,4 +1,5 @@
+ #include "BleKeyboard.h"
++#include <string.h>
+ 
+ #if defined(USE_NIMBLE)
+ #include <NimBLEDevice.h>
+@@ -29,6 +30,9 @@
+ // Report IDs:
+ #define KEYBOARD_ID 0x01
+ #define MEDIA_KEYS_ID 0x02
++#define CONSUMER_USAGE_ID 0x04
++#define VENDOR_REPORT_ID 0x1E
++#define VENDOR_REPORT_LEN 32
+ 
+ static const uint8_t _hidReportDescriptor[] = {
+   USAGE_PAGE(1),      0x01,          // USAGE_PAGE (Generic Desktop Ctrls)
+@@ -59,10 +63,10 @@
+   REPORT_COUNT(1),    0x06,          //   REPORT_COUNT (6) ; 6 bytes (Keys)
+   REPORT_SIZE(1),     0x08,          //   REPORT_SIZE(8)
+   LOGICAL_MINIMUM(1), 0x00,          //   LOGICAL_MINIMUM(0)
+-  LOGICAL_MAXIMUM(1), 0x65,          //   LOGICAL_MAXIMUM(0x65) ; 101 keys
++  LOGICAL_MAXIMUM(1), 0xFF,          //   LOGICAL_MAXIMUM(0xFF) ; full 8-bit usage range
+   USAGE_PAGE(1),      0x07,          //   USAGE_PAGE (Kbrd/Keypad)
+   USAGE_MINIMUM(1),   0x00,          //   USAGE_MINIMUM (0)
+-  USAGE_MAXIMUM(1),   0x65,          //   USAGE_MAXIMUM (0x65)
++  USAGE_MAXIMUM(1),   0xFF,          //   USAGE_MAXIMUM (0xFF)
+   HIDINPUT(1),        0x00,          //   INPUT (Data,Array,Abs,No Wrap,Linear,Preferred State,No Null Position)
+   END_COLLECTION(0),                 // END_COLLECTION
+   // ------------------------------------------------- Media Keys
+@@ -92,6 +96,33 @@
+   USAGE(2),           0x83, 0x01,    //   Usage (Media sel)   ; bit 6: 64
+   USAGE(2),           0x8A, 0x01,    //   Usage (Mail)        ; bit 7: 128
+   HIDINPUT(1),        0x02,          //   INPUT (Data,Var,Abs,No Wrap,Linear,Preferred State,No Null Position)
++  END_COLLECTION(0),                 // END_COLLECTION
++  // ------------------------------------------------- Generic Consumer usage array
++  USAGE_PAGE(1),      0x0C,          // USAGE_PAGE (Consumer)
++  USAGE(1),           0x01,          // USAGE (Consumer Control)
++  COLLECTION(1),      0x01,          // COLLECTION (Application)
++  REPORT_ID(1),       CONSUMER_USAGE_ID,
++  USAGE_PAGE(1),      0x0C,          // USAGE_PAGE (Consumer)
++  LOGICAL_MINIMUM(1), 0x00,
++  LOGICAL_MAXIMUM(2), 0x9C, 0x02,    // 0x029C
++  REPORT_SIZE(1),     0x10,          // 16 bits per usage
++  REPORT_COUNT(1),    0x02,          // 2 usages
++  USAGE_MINIMUM(2),   0x00, 0x00,
++  USAGE_MAXIMUM(2),   0x9C, 0x02,
++  HIDINPUT(1),        0x00,          // INPUT (Data,Array,Abs)
++  END_COLLECTION(0),                 // END_COLLECTION
++  // ------------------------------------------------- Generic vendor report
++  USAGE_PAGE(2),      0x00, 0xFF,    // USAGE_PAGE (Vendor Defined 0xFF00)
++  USAGE(1),           0x00,
++  COLLECTION(1),      0x01,          // COLLECTION (Application)
++  REPORT_ID(1),       VENDOR_REPORT_ID,
++  LOGICAL_MINIMUM(1), 0x00,
++  LOGICAL_MAXIMUM(1), 0xFF,
++  REPORT_SIZE(1),     0x08,
++  REPORT_COUNT(1),    VENDOR_REPORT_LEN,
++  USAGE_MINIMUM(1),   0x00,
++  USAGE_MAXIMUM(1),   0xFF,
++  HIDINPUT(1),        0x00,          // INPUT (Data,Array,Abs)
+   END_COLLECTION(0)                  // END_COLLECTION
+ };
+ 
+@@ -111,6 +142,8 @@
+   inputKeyboard = hid->inputReport(KEYBOARD_ID);  // <-- input REPORTID from report map
+   outputKeyboard = hid->outputReport(KEYBOARD_ID);
+   inputMediaKeys = hid->inputReport(MEDIA_KEYS_ID);
++  inputConsumerUsages = hid->inputReport(CONSUMER_USAGE_ID);
++  inputVendor = hid->inputReport(VENDOR_REPORT_ID);
+ 
+   outputKeyboard->setCallbacks(this);
+ 
+@@ -212,6 +245,84 @@
+   }	
+ }
+ 
++size_t BleKeyboard::rawPress(uint8_t usage)
++{
++  if (usage == 0) return 0;
++  for (uint8_t i = 0; i < 6; i++) {
++    if (_keyReport.keys[i] == usage) return 1;
++  }
++  for (uint8_t i = 0; i < 6; i++) {
++    if (_keyReport.keys[i] == 0x00) {
++      _keyReport.keys[i] = usage;
++      sendReport(&_keyReport);
++      return 1;
++    }
++  }
++  setWriteError();
++  return 0;
++}
++
++size_t BleKeyboard::rawRelease(uint8_t usage)
++{
++  for (uint8_t i = 0; i < 6; i++) {
++    if (_keyReport.keys[i] == usage) {
++      _keyReport.keys[i] = 0x00;
++      sendReport(&_keyReport);
++      return 1;
++    }
++  }
++  return 1;
++}
++
++size_t BleKeyboard::sendConsumerUsage(uint16_t usage)
++{
++  uint8_t report[4] = {(uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8), 0x00, 0x00};
++  if (this->isConnected()) {
++    this->inputConsumerUsages->setValue(report, sizeof(report));
++    this->inputConsumerUsages->notify();
++#if defined(USE_NIMBLE)
++    this->delay_ms(_delay_ms);
++#endif
++  }
++  return 1;
++}
++
++size_t BleKeyboard::releaseConsumerUsage()
++{
++  uint8_t report[4] = {0, 0, 0, 0};
++  if (this->isConnected()) {
++    this->inputConsumerUsages->setValue(report, sizeof(report));
++    this->inputConsumerUsages->notify();
++#if defined(USE_NIMBLE)
++    this->delay_ms(_delay_ms);
++#endif
++  }
++  return 1;
++}
++
++size_t BleKeyboard::sendVendorReport(const uint8_t *data, size_t len)
++{
++  uint8_t report[VENDOR_REPORT_LEN];
++  memset(report, 0, sizeof(report));
++  if (data != NULL && len > 0) {
++    if (len > sizeof(report)) len = sizeof(report);
++    memcpy(report, data, len);
++  }
++  if (this->isConnected()) {
++    this->inputVendor->setValue(report, sizeof(report));
++    this->inputVendor->notify();
++#if defined(USE_NIMBLE)
++    this->delay_ms(_delay_ms);
++#endif
++  }
++  return 1;
++}
++
++size_t BleKeyboard::releaseVendorReport()
++{
++  return sendVendorReport(NULL, 0);
++}
++
+ extern
+ const uint8_t _asciimap[128] PROGMEM;
+ 
